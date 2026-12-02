@@ -23,7 +23,7 @@ $linha = vn_marca_linha_valida($_GET['linha'] ?? ($_POST['linha'] ?? 'cftv'));
 /* ------------------------------------------------------------ PDF de exemplo (baixa como arquivo) */
 if (isset($_GET['exemplo'])) {
     try {
-        $tipo = (string)$_GET['exemplo'] === 'os' ? 'os' : 'orcamento';
+        $tipo = in_array((string)$_GET['exemplo'], ['os', 'os_cliente'], true) ? (string)$_GET['exemplo'] : 'orcamento';
         $pdf = vn_pdf_exemplo($tipo, $linha);
         while (ob_get_level() > 0) ob_end_clean();
         header('Content-Type: application/pdf');
@@ -86,7 +86,7 @@ vn_ui_shell_start('Marca dos PDFs', 'marca', [
     <div>
         <span class="vn-kicker">PDFs</span>
         <h2>Marca dos PDFs.</h2>
-        <p>Envie a logo e preencha os dados: orçamentos e ordens de serviço saem em PDF com o nome, o contato e as cores da marca. Cada orçamento e cada OS usa a marca da sua categoria (CFTV ou Serralheria).</p>
+        <p>Envie a logo e preencha os dados: orçamentos e ordens de serviço saem em PDF com o nome, o contato e as cores da marca. Cada orçamento e cada OS usa a marca da sua categoria (CFTV ou Serralheria); o PDF que o cliente recebe na área dele pode usar um modelo de PDF cadastrado (escolhido em Usuários).</p>
     </div>
 </section>
 
@@ -195,6 +195,7 @@ vn_ui_shell_start('Marca dos PDFs', 'marca', [
         <button type="submit" class="vn-btn vn-btn-primary"><span class="material-symbols-outlined" aria-hidden="true">check</span>Salvar marca</button>
         <a class="vn-btn" data-baixar data-nome="exemplo-orcamento-<?php echo vn_h($linha); ?>.pdf" href="pdf-marca.php?linha=<?php echo vn_h($linha); ?>&amp;exemplo=orcamento"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>Orçamento de exemplo</a>
         <a class="vn-btn" data-baixar data-nome="exemplo-os-<?php echo vn_h($linha); ?>.pdf" href="pdf-marca.php?linha=<?php echo vn_h($linha); ?>&amp;exemplo=os"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>OS de exemplo</a>
+        <a class="vn-btn" data-baixar data-nome="exemplo-os-cliente-<?php echo vn_h($linha); ?>.pdf" href="pdf-marca.php?linha=<?php echo vn_h($linha); ?>&amp;exemplo=os_cliente"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>OS que o cliente recebe</a>
     </div>
     <p class="vn-help">Os PDFs de exemplo usam a marca já salva. Salve primeiro para ver as mudanças.</p>
 </form>

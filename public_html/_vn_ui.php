@@ -299,6 +299,7 @@ function vn_ui_shell_end(string $active = ''): void
 function vn_ui_client_start(string $titulo, string $active, array $o): void
 {
     $GLOBALS['vn_ui_client_mode'] = true;
+    $GLOBALS['vn_ui_client_active'] = $active;
     $u = vn_ui_user();
     $o['title'] = $titulo;
     $o['noindex'] = true;
@@ -313,7 +314,7 @@ function vn_ui_client_start(string $titulo, string $active, array $o): void
 <header class="vn-top vn-top-client">
     <a class="vn-brand" href="painel-cliente.php">
         <img src="<?php echo vn_ui_h($u['logo']); ?>" alt="VN System">
-        <span><strong>VNSYSTEM</strong><small>Área do cliente</small></span>
+        <span><strong>VN System</strong><small>Área do cliente</small></span>
     </a>
     <nav class="vn-client-nav" aria-label="Menu do cliente">
         <a href="painel-cliente.php"<?php echo $active === 'painel-cliente' ? ' class="active" aria-current="page"' : ''; ?>><span class="material-symbols-outlined" aria-hidden="true">receipt_long</span><span>Minhas OS</span></a>
@@ -331,8 +332,14 @@ function vn_ui_client_start(string $titulo, string $active, array $o): void
 function vn_ui_client_end(): void
 {
     $GLOBALS['vn_ui_client_mode'] = false;
+    $ativa = (string)($GLOBALS['vn_ui_client_active'] ?? '');
     ?>
 </main>
+<!-- Celular: as duas telas da área do cliente ficam numa barra embaixo (mais fácil de tocar); no computador o menu fica no topo. -->
+<nav class="vn-tabbar vn-tabbar-2 vn-client-tabs" aria-label="Menu do cliente">
+    <a class="vn-tab<?php echo $ativa === 'painel-cliente' ? ' active' : ''; ?>"<?php echo $ativa === 'painel-cliente' ? ' aria-current="page"' : ''; ?> href="painel-cliente.php"><span class="material-symbols-outlined" aria-hidden="true">receipt_long</span>Minhas OS</a>
+    <a class="vn-tab<?php echo $ativa === 'os' ? ' active' : ''; ?>"<?php echo $ativa === 'os' ? ' aria-current="page"' : ''; ?> href="os.php"><span class="material-symbols-outlined" aria-hidden="true">note_add</span>Solicitar serviço</a>
+</nav>
 </body>
 </html>
     <?php

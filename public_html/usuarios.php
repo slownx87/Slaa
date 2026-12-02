@@ -421,6 +421,61 @@ if ($colLogin === '' || $colSenha === '') {
     $error = "Não foi possível localizar as colunas de login e senha na tabela admins.";
 }
 
+/* Modelos de PDF já cadastrados (pdf_templates/*.json, os mesmos de "OS Concluídas"): [id => nome]. */
+function listarModelosPdf()
+{
+    $out = [];
+
+    foreach ((array)glob(__DIR__ . '/pdf_templates/*.json') as $f) {
+        $id = basename((string)$f, '.json');
+
+        if (!preg_match('/^[a-z0-9_-]{1,48}$/i', $id)) {
+            continue;
+        }
+
+        $j = json_decode((string)@file_get_contents($f), true);
+        $out[$id] = (is_array($j) && trim((string)($j['nome'] ?? '')) !== '') ? trim((string)$j['nome']) : $id;
+    }
+
+    asort($out, SORT_NATURAL | SORT_FLAG_CASE);
+
+    return $out;
+}
+
+/* PDF da OS que o cliente baixa na área dele: '' = automática (marca da categoria da OS) ou um dos modelos de PDF cadastrados.
+   Sem nenhum modelo cadastrado, oferece as duas marcas do sistema. Coluna criada na primeira vez. */
+$marcasPdf = ['' => 'Automática (pela categoria da OS)'];
+$modelosPdf = listarModelosPdf();
+
+if ($modelosPdf) {
+    foreach ($modelosPdf as $idModelo => $nomeModelo) {
+        $marcasPdf[$idModelo] = $nomeModelo;
+    }
+} else {
+    $marcasPdf['cftv'] = 'VN System';
+    $marcasPdf['serralheria'] = 'Expresso Serralheria';
+}
+
+$temPdfMarca = colunaExiste($conexao, 'admins', 'pdf_marca');
+
+if (!$temPdfMarca) {
+    @mysqli_query($conexao, "ALTER TABLE admins ADD COLUMN pdf_marca VARCHAR(48) NULL");
+    $temPdfMarca = colunaExiste($conexao, 'admins', 'pdf_marca');
+}
+
+function pdfMarcaValida($v, array $marcas)
+{
+    $v = trim((string)$v);
+
+    foreach ($marcas as $k => $rotulo) {
+        if ($v !== '' && (string)$k !== '' && strcasecmp((string)$k, $v) === 0) {
+            return (string)$k;
+        }
+    }
+
+    return null;
+}
+
 if ($temClienteId && !clienteIdAceitaLista($tipoClienteId)) {
     $error = $error ?: "A coluna cliente_id ainda não aceita vários IDs. Altere para TEXT ou VARCHAR antes de usar valores como 2,4,6,12.";
 }
@@ -436,6 +491,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_criar']) && $erro
     $valClienteId = valorClienteParaSalvar($valClienteIdNormalizado, $tipoClienteId);
     $valIdTec = valorIntOuNull($_POST['id_tec'] ?? null);
     $valCargo = valorStrOuNull($_POST['cargo'] ?? '');
+    $valPdfMarca = pdfMarcaValida($_POST['pdf_marca'] ?? '', $marcasPdf);
 
     if ($valLogin === null || $senhaRaw === '') {
         $error = "Preencha login e senha.";
@@ -463,6 +519,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_criar']) && $erro
             if ($temIdTec) {
                 $colunas[] = '`id_tec`';
                 $valores[] = ($valIdTec === null ? 'NULL' : (string)$valIdTec);
+            }
+
+            if ($temPdfMarca) {
+                $colunas[] = '`pdf_marca`';
+                $valores[] = ($valPdfMarca === null ? 'NULL' : "'" . mysqli_real_escape_string($conexao, $valPdfMarca) . "'");
             }
 
             if ($colCargo !== '') {
@@ -495,6 +556,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_editar']) && $err
     $cliIdEdit = valorClienteParaSalvar($cliIdEditNormalizado, $tipoClienteId);
     $idTecEdit = valorIntOuNull($_POST['id_tec_edit'] ?? null);
     $cargoEdit = valorStrOuNull($_POST['cargo_edit'] ?? '');
+    $pdfMarcaEdit = pdfMarcaValida($_POST['pdf_marca_edit'] ?? '', $marcasPdf);
 
     if ($idEdit <= 0 || $loginEdit === null) {
         $error = "Dados inválidos para edição.";
@@ -516,6 +578,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['btn_editar']) && $err
 
             if ($temIdTec) {
                 $sets[] = "`id_tec` = " . ($idTecEdit === null ? 'NULL' : (string)$idTecEdit);
+            }
+
+            if ($temPdfMarca) {
+                $sets[] = "`pdf_marca` = " . ($pdfMarcaEdit === null ? 'NULL' : "'" . mysqli_real_escape_string($conexao, $pdfMarcaEdit) . "'");
             }
 
             if ($colCargo !== '' && $cargoEdit !== null) {
@@ -1255,6 +1321,16 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
                     <span class="hint"><?= !empty($clientesSeletor) ? 'Pode deixar vazio. Escolha o cliente pelo nome; dá para escolher mais de um.' : 'Pode deixar vazio. Use um ou vários IDs separados por vírgula, espaço, ponto e vírgula ou barra.' ?></span>
                 </div>
 
+                <?php if ($temPdfMarca): ?>
+                <div class="field-group">
+                    <label>PDF da OS que o cliente recebe</label>
+                    <select name="pdf_marca">
+                        <?php foreach ($marcasPdf as $k => $rot): ?><option value="<?= esc($k) ?>"><?= esc($rot) ?></option><?php endforeach; ?>
+                    </select>
+                    <span class="hint">Vale para usuário do tipo cliente: é o modelo (logo, cores e dados) do PDF que ele baixa na área dele. "Automática" usa VN System para CFTV e Expresso para serralheria.</span>
+                </div>
+                <?php endif; ?>
+
                 <div class="field-group">
                     <label>ID Técnico (opcional)</label>
                     <?php renderCampoTecnicoLocal('id_tec', 'id_tec', '', $listaTecnicos, $temIdTec); ?>
@@ -1301,12 +1377,13 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
                         $clienteId = $temClienteId ? trim((string)($adm['cliente_id'] ?? '')) : '';
                         $idTec = $temIdTec ? ($adm['id_tec'] ?? '') : '';
                         $cargo = $colCargo !== '' ? ($adm[$colCargo] ?? '-') : '-';
+                        $pdfMarca = $temPdfMarca ? (pdfMarcaValida($adm['pdf_marca'] ?? '', $marcasPdf) ?? '') : '';
                         $temVinculo = ($clienteId !== '' && $clienteId !== null) || ($idTec !== '' && $idTec !== null);
                     ?>
                         <tr>
                             <td>#<?= (int)$registroId ?></td>
                             <td class="login-name"><?= esc($adm[$colLogin] ?? '') ?></td>
-                            <td class="ids-cell"><?= $clienteId !== '' ? esc(nomesDosClientes($clienteId, $nomesClientes)) : '-' ?></td>
+                            <td class="ids-cell"><?= $clienteId !== '' ? esc(nomesDosClientes($clienteId, $nomesClientes)) : '-' ?><?php if ($pdfMarca !== ''): ?><br><small>PDF: <?= esc($marcasPdf[$pdfMarca]) ?></small><?php endif; ?></td>
                             <td><?= ($idTec !== '' && $idTec !== null) ? (int)$idTec : '-' ?></td>
                             <td><?= esc($cargo) ?></td>
                             <td>
@@ -1324,6 +1401,7 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
                                         data-id="<?= (int)$registroId ?>"
                                         data-login="<?= esc($adm[$colLogin] ?? '') ?>"
                                         data-cliente-id="<?= esc((string)$clienteId) ?>"
+                                        data-pdf-marca="<?= esc($pdfMarca) ?>"
                                         data-id-tec="<?= esc((string)$idTec) ?>"
                                         data-cargo="<?= esc((string)$cargo) ?>"
                                         onclick="abrirEdicao(this)"
@@ -1360,6 +1438,7 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
                 $clienteId = $temClienteId ? trim((string)($adm['cliente_id'] ?? '')) : '';
                 $idTec = $temIdTec ? ($adm['id_tec'] ?? '') : '';
                 $cargo = $colCargo !== '' ? ($adm[$colCargo] ?? '-') : '-';
+                $pdfMarca = $temPdfMarca ? (pdfMarcaValida($adm['pdf_marca'] ?? '', $marcasPdf) ?? '') : '';
                 $temVinculo = ($clienteId !== '' && $clienteId !== null) || ($idTec !== '' && $idTec !== null);
             ?>
                 <div class="user-card">
@@ -1378,6 +1457,7 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
 
                     <div class="user-meta">
                         <div><strong>Cliente:</strong> <?= $clienteId !== '' ? esc(nomesDosClientes($clienteId, $nomesClientes)) : '-' ?></div>
+                        <?php if ($pdfMarca !== ''): ?><div><strong>PDF do cliente:</strong> <?= esc($marcasPdf[$pdfMarca]) ?></div><?php endif; ?>
                         <div><strong>ID Tec:</strong> <?= ($idTec !== '' && $idTec !== null) ? (int)$idTec : '-' ?></div>
                         <div><strong>Cargo:</strong> <?= esc($cargo) ?></div>
                     </div>
@@ -1389,6 +1469,7 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
                             data-id="<?= (int)$registroId ?>"
                             data-login="<?= esc($adm[$colLogin] ?? '') ?>"
                             data-cliente-id="<?= esc((string)$clienteId) ?>"
+                            data-pdf-marca="<?= esc($pdfMarca) ?>"
                             data-id-tec="<?= esc((string)$idTec) ?>"
                             data-cargo="<?= esc((string)$cargo) ?>"
                             onclick="abrirEdicao(this)"
@@ -1431,6 +1512,14 @@ vn_ui_shell_start('Usuários', 'usuarios', ['head_extra' => $vnHeadExtra, 'legac
             <?php renderSeletorClientes('cliente_id_edit', 'cliente_id_edit', '', $clientesSeletor); ?>
             <span class="hint" style="margin-bottom:15px;"><?= !empty($clientesSeletor) ? 'Pode deixar vazio. Escolha o cliente pelo nome; dá para escolher mais de um.' : 'Pode deixar vazio ou editar vários IDs no mesmo campo.' ?></span>
 
+            <?php if ($temPdfMarca): ?>
+            <label>PDF da OS que o cliente recebe</label>
+            <select name="pdf_marca_edit" id="pdf_marca_edit" style="margin-bottom:6px;">
+                <?php foreach ($marcasPdf as $k => $rot): ?><option value="<?= esc($k) ?>"><?= esc($rot) ?></option><?php endforeach; ?>
+            </select>
+            <span class="hint" style="margin-bottom:15px;">Modelo (logo, cores e dados) do PDF que o cliente baixa na área dele.</span>
+            <?php endif; ?>
+
             <label>ID Técnico (opcional)</label>
             <?php renderCampoTecnicoLocal('id_tec_edit', 'id_tec_edit', '', $listaTecnicos, $temIdTec); ?>
             <span class="hint" style="margin-bottom:15px;">Digite o ID técnico ou escolha uma sugestão local.</span>
@@ -1457,6 +1546,12 @@ function abrirEdicao(botao) {
     document.getElementById('login_edit').value = botao.getAttribute('data-login') || '';
     document.getElementById('cliente_id_edit').value = botao.getAttribute('data-cliente-id') || '';
     if (window.cliSelAtualizar) window.cliSelAtualizar(document.getElementById('cliente_id_edit'));
+
+    const campoPdfMarca = document.getElementById('pdf_marca_edit');
+
+    if (campoPdfMarca) {
+        campoPdfMarca.value = botao.getAttribute('data-pdf-marca') || '';
+    }
 
     const campoIdTec = document.getElementById('id_tec_edit');
 

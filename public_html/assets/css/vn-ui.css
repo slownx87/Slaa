@@ -267,6 +267,7 @@ html[data-theme="dark"] [data-theme-toggle] .vn-theme-icon::before{content:"ligh
 }
 .vn-tabbar.vn-tabbar-4{grid-template-columns:repeat(4,1fr)}
 .vn-tabbar.vn-tabbar-3{grid-template-columns:repeat(3,1fr)}
+.vn-tabbar.vn-tabbar-2{grid-template-columns:repeat(2,1fr)}
 .vn-tab{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
   min-height:52px;padding:6px 4px;border:0;border-radius:var(--radius);background:transparent;cursor:pointer;
@@ -284,21 +285,25 @@ html[data-theme="dark"] [data-theme-toggle] .vn-theme-icon::before{content:"ligh
 .vn-tab-fab:active{background:var(--primary-dark);transform:scale(.97)}
 
 /* ------------------------------------------------ área do cliente (sem sidebar) */
-.vn-top-client{justify-content:space-between;gap:14px;flex-wrap:wrap}
-.vn-top-client .vn-brand{padding:0}
+.vn-top-client{justify-content:space-between;gap:14px;flex-wrap:nowrap}
+.vn-top-client .vn-brand{padding:0;min-width:0;flex:0 0 auto}
+.vn-top-client .vn-user{margin-left:auto;flex:0 0 auto}
 .vn-client-nav{display:flex;gap:6px;flex:1;justify-content:center}
-.vn-client-nav a{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;border-radius:999px;text-decoration:none;color:var(--text-soft);font-weight:700;font-size:.88rem}
+.vn-client-nav a{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:999px;text-decoration:none;color:var(--text-soft);font-weight:700;font-size:.9rem;white-space:nowrap}
 .vn-client-nav a .material-symbols-outlined{font-size:1.2rem}
 .vn-client-nav a:hover{background:var(--primary-softer);color:var(--primary-fg)}
 .vn-client-nav a.active{background:var(--primary);color:#fff}
 .vn-client-wrap{margin:0 auto}
+/* a barra de baixo só existe no celular */
+.vn-client .vn-tabbar{display:none}
 @media(max-width:700px){
-  .vn-top-client{padding:8px 10px}
-  .vn-top-client .vn-brand span{display:none}
-  .vn-client-nav{gap:2px}
-  .vn-client-nav a{padding:8px 10px;font-size:.78rem}
-  .vn-client-nav a span:not(.material-symbols-outlined){display:inline}
-  .vn-client-wrap{padding-bottom:32px!important}
+  .vn-top-client{padding:8px 12px;justify-content:space-between}
+  .vn-top-client .vn-brand span{display:flex;flex-direction:column;line-height:1.15;min-width:0}
+  .vn-top-client .vn-brand strong{font-size:.92rem}
+  .vn-top-client .vn-brand small{font-size:.72rem}
+  .vn-client-nav{display:none}
+  .vn-client .vn-tabbar{display:grid}
+  .vn-client-wrap{padding-bottom:calc(96px + env(safe-area-inset-bottom,0px))!important}
 }
 
 /* --------------------------------------------------------- utilidades */

@@ -887,19 +887,38 @@ function vn_pdf_os_v6(array $p, ?array $marca = null, $db = null): string {
     $nao = 'Não informado';
     $v = function ($k) use ($p, $nao) { $x = trim((string)($p[$k] ?? '')); return $x !== '' ? $x : $nao; };
 
+    /* Versão do cliente (modoCliente): só o que importa para quem contratou. Sem horários de check-in/check-out, sem campos
+       "Não informado", sem seção vazia e sem avisos internos do sistema. */
+    $cli = !empty($p['modoCliente']);
+    $cheio = function ($k) use ($p) { $x = trim((string)($p[$k] ?? '')); return ($x === '' || mb_strtolower($x) === 'não informado' || mb_strtolower($x) === 'nao informado') ? '' : $x; };
+
     $doc->section('Dados da ordem');
     [$stFg, $stBg] = vn_pdf_status_cor((string)($p['status'] ?? ''));
     $tipo = trim((string)($p['tipoServico'] ?? ''));
     $areaRot = $linha === 'serralheria' ? 'Serralheria' : 'CFTV / segurança';
-    $doc->fields([
-        ['l' => 'Número', 'v' => $num !== '' ? $num : $nao, 'style' => 'B'],
-        ['l' => 'Status', 'v' => $v('status'), 'style' => 'B', 'color' => $stFg, 'dot' => $stFg],
-        ['l' => 'Abertura', 'v' => $v('abertura'), 'size' => 9.4],
-        ['l' => 'Check-in', 'v' => $v('checkin'), 'size' => 9.4],
-        ['l' => 'Check-out', 'v' => $v('checkout'), 'size' => 9.4],
-        ['l' => 'Técnico', 'v' => $v('tecnico')],
-        ['l' => 'Tipo de serviço', 'v' => ($tipo !== '' ? $tipo . '  ·  ' : '') . $areaRot, 'span' => 2],
-    ], 4);
+    if ($cli) {
+        $tecCli = $cheio('tecnico');
+        if (in_array(mb_strtolower($tecCli), ['tecnico', 'técnico'], true)) $tecCli = '';
+        $campos = [
+            ['l' => 'Número', 'v' => $num !== '' ? $num : $nao, 'style' => 'B'],
+            ['l' => 'Status', 'v' => $v('status'), 'style' => 'B', 'color' => $stFg, 'dot' => $stFg],
+            ['l' => 'Aberta em', 'v' => $v('abertura'), 'size' => 9.4],
+        ];
+        if ($cheio('checkout') !== '') $campos[] = ['l' => 'Concluída em', 'v' => $cheio('checkout'), 'size' => 9.4];
+        if ($tecCli !== '') $campos[] = ['l' => 'Técnico', 'v' => $tecCli];
+        $campos[] = ['l' => 'Tipo de serviço', 'v' => ($tipo !== '' ? $tipo . '  ·  ' : '') . $areaRot, 'span' => 2];
+        $doc->fields($campos, 4);
+    } else {
+        $doc->fields([
+            ['l' => 'Número', 'v' => $num !== '' ? $num : $nao, 'style' => 'B'],
+            ['l' => 'Status', 'v' => $v('status'), 'style' => 'B', 'color' => $stFg, 'dot' => $stFg],
+            ['l' => 'Abertura', 'v' => $v('abertura'), 'size' => 9.4],
+            ['l' => 'Check-in', 'v' => $v('checkin'), 'size' => 9.4],
+            ['l' => 'Check-out', 'v' => $v('checkout'), 'size' => 9.4],
+            ['l' => 'Técnico', 'v' => $v('tecnico')],
+            ['l' => 'Tipo de serviço', 'v' => ($tipo !== '' ? $tipo . '  ·  ' : '') . $areaRot, 'span' => 2],
+        ], 4);
+    }
 
     $doc->section('Cliente e local de atendimento');
     $doc->fields([
@@ -907,10 +926,21 @@ function vn_pdf_os_v6(array $p, ?array $marca = null, $db = null): string {
         ['l' => 'Endereço do atendimento', 'v' => $v('enderecoCliente'), 'span' => 2],
     ], 2);
 
-    $doc->section('Serviço solicitado');
-    $doc->note('Problema / serviço previsto', $v('problema'));
-    $doc->note('Anotação do técnico', $v('comentario'));
-    $doc->note('Pendências', $v('pendencias'));
+    if ($cli) {
+        $notas = [];
+        foreach ([['Serviço solicitado', 'problema'], ['Serviço realizado', 'comentario'], ['Pendências', 'pendencias']] as [$rotNota, $kNota]) {
+            if ($cheio($kNota) !== '') $notas[] = [$rotNota, $cheio($kNota)];
+        }
+        if ($notas) {
+            $doc->section('Serviço');
+            foreach ($notas as [$rotNota, $txtNota]) $doc->note($rotNota, $txtNota);
+        }
+    } else {
+        $doc->section('Serviço solicitado');
+        $doc->note('Problema / serviço previsto', $v('problema'));
+        $doc->note('Anotação do técnico', $v('comentario'));
+        $doc->note('Pendências', $v('pendencias'));
+    }
 
     // bloco comercial da OS preventiva (só quando o chamador mandar)
     $sv = $p['servico'] ?? null;
@@ -940,25 +970,27 @@ function vn_pdf_os_v6(array $p, ?array $marca = null, $db = null): string {
     }
 
     if (!array_key_exists('mostrarFotos', $p) || $p['mostrarFotos']) {
-        $doc->section('Fotos do atendimento', $doc->photoRowHeight(2) + 44);
         $fotos = [];
         foreach ((array)($p['fotos'] ?? []) as $i => $f) {
             $src = is_array($f) ? ($f['file'] ?? ($f['data'] ?? '')) : '';
             if ($src === '') continue;
             $fotos[] = ['src' => $src, 'cap' => trim((string)($f['nome'] ?? '')) ?: ('Foto ' . ($i + 1))];
         }
+        if ($fotos || !$cli) $doc->section('Fotos do atendimento', $doc->photoRowHeight(2) + 44);
         if ($fotos) $doc->photos($fotos, 2);
-        else $doc->note('', 'Sem fotos anexadas.');
+        elseif (!$cli) $doc->note('', 'Sem fotos anexadas.');
     }
 
-    $videos = (array)($p['videos'] ?? []);
-    $doc->section('Vídeos da OS', 80);
-    if ($videos) {
-        $l = [];
-        foreach ($videos as $i => $vd) $l[] = ($i + 1) . '.  ' . (trim((string)($vd['nome'] ?? '')) ?: ('Vídeo ' . ($i + 1)));
-        $doc->note('', implode("\n", $l) . "\n\nOs vídeos ficam salvos na própria OS, no sistema.");
-    } else {
-        $doc->note('', 'Sem vídeos anexados.');
+    if (!$cli) {
+        $videos = (array)($p['videos'] ?? []);
+        $doc->section('Vídeos da OS', 80);
+        if ($videos) {
+            $l = [];
+            foreach ($videos as $i => $vd) $l[] = ($i + 1) . '.  ' . (trim((string)($vd['nome'] ?? '')) ?: ('Vídeo ' . ($i + 1)));
+            $doc->note('', implode("\n", $l) . "\n\nOs vídeos ficam salvos na própria OS, no sistema.");
+        } else {
+            $doc->note('', 'Sem vídeos anexados.');
+        }
     }
 
     $doc->section('Assinaturas', 130);
@@ -1081,8 +1113,9 @@ function vn_pdf_exemplo(string $tipo, string $linha, $db = null): string {
     $linha = vn_marca_linha_valida($linha);
     $marca = vn_marca_get($linha, $db);
     $serr = $linha === 'serralheria';
-    if ($tipo === 'os') {
+    if ($tipo === 'os' || $tipo === 'os_cliente') {
         return vn_pdf_os_v6([
+            'modoCliente' => $tipo === 'os_cliente',
             'numeroOS' => 'EXEMPLO-001', 'cliente' => 'Cliente de Exemplo', 'tecnico' => 'Técnico de Exemplo', 'status' => 'Finalizada', 'linha' => $linha,
             'abertura' => date('d/m/Y') . ' às 08:00', 'checkin' => date('d/m/Y') . ' às 09:10', 'checkout' => date('d/m/Y') . ' às 11:30',
             'enderecoCliente' => 'Rua do Exemplo, 100 - Centro', 'tipoServico' => $serr ? 'Instalação' : 'Manutenção corretiva',

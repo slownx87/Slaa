@@ -433,9 +433,17 @@ if ($erro === '' && (string)($_GET['formato'] ?? '') === 'pdf') {
         $txt = function ($v) { return trim(str_replace(["\r\n", "\r"], "\n", (string)$v)); };
         $nz = function ($v) use ($txt) { $t = $txt($v); return $t !== '' ? $t : 'Não informado'; };
         $linhaOs = strtolower((string)($visita['linha_servico'] ?? ($ordemOrigem['linha_servico'] ?? 'cftv'))) === 'serralheria' ? 'serralheria' : 'cftv';
-        $marca = vn_marca_get($linhaOs, $db);
+        // PDF que o cliente baixa na área dele (painel-cliente.php): marca escolhida para o usuário em "Usuários" e versão sem dados internos.
+        // Só o servidor liga isso ($GLOBALS), o endereço não aceita esse pedido.
+        $cfgCliente = (isset($GLOBALS['VN_PDF_CLIENTE']) && is_array($GLOBALS['VN_PDF_CLIENTE'])) ? $GLOBALS['VN_PDF_CLIENTE'] : null;
+        // escolha do usuário: um modelo de PDF cadastrado (pdf_templates/*.json, ex.: Lexcompany), uma das marcas do sistema (cftv/serralheria) ou vazio (automática)
+        $escolhaCliente = $cfgCliente ? preg_replace('/[^a-z0-9_-]/i', '', (string)($cfgCliente['marca'] ?? '')) : '';
+        $modeloDoCliente = ($escolhaCliente !== '' && is_file(__DIR__ . '/pdf_templates/' . $escolhaCliente . '.json')) ? $escolhaCliente : '';
+        $linhaMarca = (!$modeloDoCliente && in_array(strtolower($escolhaCliente), ['cftv', 'serralheria'], true)) ? strtolower($escolhaCliente) : $linhaOs;
+        $marca = vn_marca_get($linhaMarca, $db);
+        if ($cfgCliente) $ehPreventiva = stripos((string)($visita['tipo_servico'] ?? ($ordemOrigem['tipo_servico'] ?? '')) . ' ' . (string)($visita['tag_servico'] ?? ''), 'prevent') !== false;
 
-        $modeloPdf = strtolower(preg_replace('/[^a-z0-9_-]/i', '', (string)($_GET['modelo'] ?? '')));
+        $modeloPdf = $cfgCliente ? $modeloDoCliente : strtolower(preg_replace('/[^a-z0-9_-]/i', '', (string)($_GET['modelo'] ?? '')));
         $arqModelo = $modeloPdf !== '' ? __DIR__ . '/pdf_templates/' . $modeloPdf . '.json' : '';
         if ($arqModelo !== '' && is_file($arqModelo)) {
             $mj = json_decode((string)@file_get_contents($arqModelo), true);
@@ -489,7 +497,7 @@ if ($erro === '' && (string)($_GET['formato'] ?? '') === 'pdf') {
             'comentario' => $nz($visita['comentario'] ?? $visita['observacao'] ?? ''),
             'pendencias' => $nz($visita['pendencias'] ?? ''),
             'tipoServico' => trim((string)($visita['tipo_servico'] ?? $ordemOrigem['tipo_servico'] ?? '')),
-            'linha' => $linhaOs, 'preventiva' => $ehPreventiva,
+            'linha' => $linhaOs, 'preventiva' => $ehPreventiva, 'modoCliente' => (bool)$cfgCliente,
             'fotos' => $fotosPdf, 'mostrarFotos' => $oFotos, 'videos' => $videosPdf,
             'assinaturaCliente' => $assinCli, 'assinaturaTecnico' => $assinTec,
             'nomeClienteAss' => $txt($assinaturas['cliente']['nome_assinante'] ?? ''),
