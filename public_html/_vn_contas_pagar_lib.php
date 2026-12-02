@@ -133,7 +133,80 @@ function cp_formas(): array
 function cp_categorias(): array
 {
     return ['Aluguel', 'Água', 'Luz', 'Internet / Telefone', 'Material / Fornecedor', 'Combustível', 'Manutenção',
-        'Impostos', 'Funcionários', 'Contador', 'Software / Assinaturas', 'Outros'];
+        'Impostos', 'Funcionários', 'Vale', 'Contador', 'Software / Assinaturas', 'Outros'];
+}
+
+/* Vale = dinheiro que o funcionário pega adiantado e que depois é descontado do salário (categoria "Vale"; o funcionário fica no campo fornecedor). */
+function cp_eh_vale($categoria): bool
+{
+    return mb_strtolower(trim((string)$categoria)) === 'vale';
+}
+
+/* Nomes dos funcionários para escolher no vale (cadastro de usuários). Se não achar a tabela, volta vazio e a tela deixa digitar o nome. */
+function cp_funcionarios(): array
+{
+    try {
+        if (!vn_table_exists('admins')) return [];
+        $nomeExpr = vn_text_expr('admins', ['nome', 'usuario', 'admin', 'login', 'user', 'username'], "''");
+        $cargoCol = vn_first_col('admins', ['cargo', 'tipo', 'perfil', 'role']);
+        $where = [];
+        if ($cargoCol) $where[] = "LOWER(COALESCE(TRIM(`$cargoCol`), '')) IN ('funcionario', 'funcionário', 'colaborador', 'tecnico', 'técnico')";
+        if (vn_column_exists('admins', 'status')) $where[] = "LOWER(COALESCE(TRIM(`status`), '')) NOT IN ('inativo', 'desativado', 'bloqueado')";
+        $sql = "SELECT DISTINCT $nomeExpr AS nome FROM admins" . ($where ? ' WHERE ' . implode(' AND ', $where) : '') . ' ORDER BY nome ASC LIMIT 300';
+        $nomes = [];
+        foreach (vn_fetch_all($sql) as $r) {
+            $n = trim((string)($r['nome'] ?? ''));
+            if ($n !== '') $nomes[mb_strtolower($n)] = $n;
+        }
+        return array_values($nomes);
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/*
+   Vales de um mês (pela data do vale), por funcionário, para descontar no salário.
+   Só entram os que quem está usando pode ver (públicos e os próprios privados).
+*/
+function cp_vales_do_mes(string $mes): array
+{
+    if (!vn_mes_valido($mes)) $mes = date('Y-m');
+    $ini = $mes . '-01';
+    $fim = date('Y-m-t', strtotime($ini));
+    [$visSql, $visPar] = cp_sql_visivel('c');
+    [$escSql, $escPar] = cp_sql_escopo('todas', 'c');
+    $rows = vn_fetch_all(
+        "SELECT c.id, c.descricao, c.fornecedor, c.valor, c.valor_pago, c.vencimento, c.pago, c.pago_em, c.observacao
+         FROM vn_contas_pagar c
+         WHERE $visSql AND $escSql AND LOWER(TRIM(COALESCE(c.categoria, ''))) = 'vale' AND c.vencimento >= ? AND c.vencimento <= ?
+         ORDER BY c.fornecedor ASC, c.vencimento ASC, c.id ASC LIMIT 1000",
+        array_merge($visPar, $escPar, [$ini, $fim])
+    );
+    $porFunc = [];
+    $total = 0.0;
+    foreach ($rows as $r) {
+        $nome = trim((string)($r['fornecedor'] ?? ''));
+        if ($nome === '') $nome = '(sem funcionário)';
+        $chave = mb_strtolower($nome);
+        $v = (int)$r['pago'] === 1 && $r['valor_pago'] !== null ? (float)$r['valor_pago'] : (float)$r['valor'];
+        if (!isset($porFunc[$chave])) $porFunc[$chave] = ['nome' => $nome, 'total' => 0.0, 'qtd' => 0, 'itens' => []];
+        $porFunc[$chave]['total'] += $v;
+        $porFunc[$chave]['qtd']++;
+        $porFunc[$chave]['itens'][] = [
+            'id'        => (int)$r['id'],
+            'data'      => vn_date_br((string)$r['vencimento']),
+            'descricao' => (string)$r['descricao'],
+            'obs'       => (string)($r['observacao'] ?? ''),
+            'valor'     => vn_money($v),
+            'pago'      => (int)$r['pago'] === 1,
+        ];
+        $total += $v;
+    }
+    $lista = array_values($porFunc);
+    usort($lista, static function ($a, $b) { return strcasecmp($a['nome'], $b['nome']); });
+    foreach ($lista as &$f) $f['total_br'] = vn_money($f['total']);
+    unset($f);
+    return ['mes' => $mes, 'total' => $total, 'total_br' => vn_money($total), 'qtd' => count($rows), 'funcionarios' => $lista];
 }
 
 function cp_tipos_foto(): array
@@ -360,10 +433,16 @@ function cp_validar_conta(array $post): array
         $v = trim((string)$v);
         return $v === '' ? null : mb_substr($v, 0, $max);
     };
+    $fornecedor = $limpa(preg_replace('/\s+/', ' ', (string)($post['fornecedor'] ?? '')), 180);
+    $categoria = $limpa(preg_replace('/\s+/', ' ', (string)($post['categoria'] ?? '')), 60);
+    if (cp_eh_vale($categoria)) {   // vale de funcionário: precisa saber de quem é (é o que será descontado do salário dele)
+        $categoria = 'Vale';
+        if ($fornecedor === null) throw new CpErro('Escolha o funcionário que pegou o vale.');
+    }
     return [
         'descricao'  => $descricao,
-        'fornecedor' => $limpa(preg_replace('/\s+/', ' ', (string)($post['fornecedor'] ?? '')), 180),
-        'categoria'  => $limpa(preg_replace('/\s+/', ' ', (string)($post['categoria'] ?? '')), 60),
+        'fornecedor' => $fornecedor,
+        'categoria'  => $categoria,
         'valor'      => $valor,
         'vencimento' => $venc,
         'codigo'     => $limpa(preg_replace('/\s+/', '', (string)($post['codigo'] ?? '')), 512),

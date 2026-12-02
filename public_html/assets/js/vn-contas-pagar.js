@@ -64,8 +64,81 @@
   var dlgConta = $('#cpDlgConta');
   var formConta = $('form[data-cp-form]', dlgConta);
 
-  function abrirConta(c) {
+  /* ------------------------------------------------------------ vale de funcionário (categoria "Vale": o nome do funcionário vai no campo fornecedor) */
+  var valeAtivo = false;
+  var descAuto = '';          // última descrição sugerida sozinha ("Vale – Nome"): só é trocada enquanto a pessoa não escrever outra
+  var valeNome = '';          // nome que o modo vale colocou em "fornecedor" (para limpar ao voltar para conta comum)
+  var selFunc = $('#cpFuncionario', dlgConta);
+  var outroFunc = $('#cpFuncionarioOutro', dlgConta);
+
+  function semLista() { return !selFunc || selFunc.options.length <= 2; }   // só "Escolha…" e "Outro…": não há funcionários cadastrados
+  function mostrarOutro() {
+    if (!selFunc || !outroFunc) return;
+    var usaTexto = semLista() || selFunc.value === '__outro';
+    outroFunc.hidden = !usaTexto;
+    selFunc.hidden = semLista();
+  }
+  function nomeFuncionario() {
+    if (!selFunc) return '';
+    if (semLista() || selFunc.value === '__outro') return (outroFunc.value || '').replace(/\s+/g, ' ').trim();
+    return selFunc.value;
+  }
+  function sincronizarVale() {
+    if (!valeAtivo) return;
+    var nome = nomeFuncionario();
+    var f = formConta.elements;
+    f.categoria.value = 'Vale';
+    f.fornecedor.value = nome;
+    valeNome = nome;
+    var d = f.descricao;
+    if (nome && (d.value.trim() === '' || d.value === descAuto)) { descAuto = 'Vale – ' + nome; d.value = descAuto; }
+  }
+  function definirVale(ativo, nome) {
+    valeAtivo = !!ativo;
+    var f = formConta.elements;
+    var chip = $('[data-cp-tipo-toggle]', dlgConta);
+    if (chip) chip.setAttribute('aria-pressed', valeAtivo ? 'true' : 'false');
+    $$('[data-cp-vale]', dlgConta).forEach(function (e) { e.hidden = !valeAtivo; });
+    $$('[data-cp-so-conta]', dlgConta).forEach(function (e) { e.hidden = valeAtivo; });
+    if (valeAtivo) {
+      var n = String(nome || '').trim();
+      if (selFunc) {
+        var tem = n !== '' && Array.prototype.some.call(selFunc.options, function (o) { return o.value === n; });
+        selFunc.value = tem ? n : (n !== '' ? '__outro' : '');
+        outroFunc.value = tem ? '' : n;
+      }
+      mostrarOutro();
+      sincronizarVale();
+    } else {
+      if (/^vale$/i.test(f.categoria.value)) f.categoria.value = '';
+      if (valeNome && f.fornecedor.value === valeNome) f.fornecedor.value = '';
+      if (descAuto && f.descricao.value === descAuto) f.descricao.value = '';
+      descAuto = ''; valeNome = '';
+    }
+    atualizarCampos();
+  }
+  var chipVale = $('[data-cp-tipo-toggle]', dlgConta);
+  if (chipVale) {
+    chipVale.addEventListener('click', function () {
+      var vale = !valeAtivo;
+      definirVale(vale, '');
+      // vale de funcionário novo: quem paga o salário precisa ver, então já vem como pública (dá para mudar)
+      var sv = formConta.elements.visibilidade;
+      if (vale && contaNova && sv && !sv.disabled) { sv.value = 'publico'; textoVis(); }
+      if (vale) { var alvo = semLista() ? outroFunc : selFunc; if (alvo && !alvo.hidden) { try { alvo.focus(); } catch (er) { /* nada */ } } }
+    });
+  }
+  if (selFunc) selFunc.addEventListener('change', function () { mostrarOutro(); if (selFunc.value === '__outro') { try { outroFunc.focus(); } catch (er) { /* nada */ } } sincronizarVale(); });
+  if (outroFunc) outroFunc.addEventListener('input', sincronizarVale);
+  formConta.addEventListener('submit', function (e) {
+    if (!valeAtivo) return;
+    sincronizarVale();
+    if (!nomeFuncionario()) { e.preventDefault(); e.stopImmediatePropagation(); toast('Escolha o funcionário que pegou o vale.', 'warn'); var al = semLista() ? outroFunc : selFunc; if (al) { try { al.focus(); } catch (er) { /* nada */ } } }
+  }, true);
+
+  function abrirConta(c, opcoes) {
     var nova = !c;
+    opcoes = opcoes || {};
     limparArquivos(formConta);
     $('[data-cp-titulo]', dlgConta).textContent = nova ? 'Nova conta' : 'Editar conta';
     setVal(formConta, 'conta_id', nova ? 0 : c.id);
@@ -75,6 +148,8 @@
     setVal(formConta, 'vencimento', nova ? '' : c.vencimento);
     setVal(formConta, 'fornecedor', nova ? '' : c.fornecedor);
     setVal(formConta, 'categoria', nova ? '' : c.categoria);
+    descAuto = '';
+    definirVale(!!opcoes.vale || (!nova && /^vale$/i.test(c.categoria || '')), nova ? '' : c.fornecedor);
     setVal(formConta, 'codigo', nova ? '' : c.codigo);
     setVal(formConta, 'observacao', nova ? '' : c.observacao);
     // quem vê: conta nova usa a última escolha; só o dono (ou o administrador principal) muda a de uma conta existente
@@ -95,6 +170,7 @@
     setVal(formConta, 'repetir', '');
     setVal(formConta, 'vezes', '');
     contaNova = nova;
+    if (nova && opcoes.vale && selVis && !selVis.disabled) { selVis.value = 'publico'; textoVis(); }   // vale novo: já vem pública
     atualizarCampos();
     // parcela de um parcelamento: resumo, "aplicar às outras" e "cancelar parcelamento"
     var cxp = $('[data-cp-parc-box]', dlgConta);
@@ -171,7 +247,7 @@
     });
     var parcelado = contaNova && cond === 'parcelado';
     $('[data-cp-rot-valor]', dlgConta).textContent = parcelado ? 'Valor total (R$) *' : 'Valor (R$) *';
-    $('[data-cp-rot-venc]', dlgConta).textContent = !parcelado ? 'Vencimento *' : (ent !== '' ? 'Vencimento da entrada *' : 'Vencimento da 1ª parcela *');
+    $('[data-cp-rot-venc]', dlgConta).textContent = !parcelado ? (valeAtivo ? 'Data do vale *' : 'Vencimento *') : (ent !== '' ? 'Vencimento da entrada *' : 'Vencimento da 1ª parcela *');
     $('[data-cp-rot-entrada]', dlgConta).textContent = ent === 'val' ? 'Valor da entrada (R$)' : 'Entrada (%)';
     var campo = formConta.elements.entrada_valor;
     if (ent === 'val') campo.setAttribute('data-cp-money', ''); else campo.removeAttribute('data-cp-money');
@@ -469,11 +545,77 @@
   }, { passive: true });
   viewer.addEventListener('close', function () { vImg.removeAttribute('src'); });
 
+  /* ------------------------------------------------------------ janela: vales dos funcionários (por mês) */
+  var dlgVales = $('#cpDlgVales');
+  var valesMes = '';
+  var MESES_PT = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  function rotuloMes(ym) { var p = ym.split('-'); return MESES_PT[+p[1] - 1] + ' de ' + p[0]; }
+  function somarMes(ym, d) { var p = ym.split('-'), dt = new Date(+p[0], +p[1] - 1 + d, 1); return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0'); }
+  function mesDeHoje() { return (root.getAttribute('data-hoje') || '').slice(0, 7) || new Date().toISOString().slice(0, 7); }
+
+  function desenharVales(d) {
+    var corpo = $('[data-cp-vales-corpo]', dlgVales);
+    corpo.innerHTML = '';
+    var linhasCopia = ['Vales de ' + rotuloMes(d.mes)];
+    if (!d.funcionarios.length) {
+      corpo.appendChild(el('p', 'cb-note', 'Nenhum vale em ' + rotuloMes(d.mes) + '. Toque em "Novo vale" para registrar.'));
+    } else {
+      var tot = el('div', 'cp-vales-total');
+      tot.appendChild(el('span', '', 'Total do mês · ' + d.qtd + (d.qtd === 1 ? ' vale' : ' vales')));
+      tot.appendChild(el('strong', '', d.total_br));
+      corpo.appendChild(tot);
+      d.funcionarios.forEach(function (f) {
+        var sec = el('section', 'cp-vale-func');
+        var cab = el('header', 'cp-vale-cab');
+        var nm = el('div', 'cp-vale-nome'); nm.appendChild(el('strong', '', f.nome)); nm.appendChild(el('small', '', f.qtd + (f.qtd === 1 ? ' vale' : ' vales') + ' · descontar no salário'));
+        cab.appendChild(nm); cab.appendChild(el('span', 'cp-vale-total', f.total_br));
+        sec.appendChild(cab);
+        var ul = el('ul', 'cp-vale-itens');
+        f.itens.forEach(function (it) {
+          var li = el('li', '');
+          var esq = el('span', 'cp-vale-desc', it.data + ' · ' + it.descricao + (it.obs ? ' — ' + it.obs : ''));
+          li.appendChild(esq);
+          var dir = el('span', 'cp-vale-val', it.valor);
+          li.appendChild(dir);
+          li.appendChild(el('span', 'cp-vale-estado' + (it.pago ? ' pago' : ''), it.pago ? 'pago' : 'em aberto'));
+          ul.appendChild(li);
+        });
+        sec.appendChild(ul);
+        corpo.appendChild(sec);
+        linhasCopia.push(f.nome + ' — ' + f.total_br + ' (' + f.qtd + (f.qtd === 1 ? ' vale' : ' vales') + ')');
+      });
+      linhasCopia.push('Total: ' + d.total_br);
+    }
+    $('[data-cp-vales-copiar]', dlgVales).setAttribute('data-copy', d.funcionarios.length ? linhasCopia.join('\n') : '');
+  }
+
+  function carregarVales() {
+    $('[data-cp-vales-rotulo]', dlgVales).textContent = rotuloMes(valesMes);
+    var corpo = $('[data-cp-vales-corpo]', dlgVales);
+    corpo.textContent = 'Carregando…';
+    var pedido = valesMes;
+    fetch('contas-pagar.php?vales=' + encodeURIComponent(pedido), { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j && j.erro ? j.erro : 'erro ' + r.status); return j; }); })
+      .then(function (j) { if (pedido === valesMes) desenharVales(j); })
+      .catch(function (e) { if (pedido === valesMes) corpo.textContent = 'Não consegui carregar os vales: ' + (e && e.message ? e.message : 'erro'); });
+  }
+  function abrirVales(mes) {
+    valesMes = mes || mesDeHoje();
+    carregarVales();
+    abrir(dlgVales);
+  }
+  $$('[data-cp-vales-mes]', dlgVales).forEach(function (b) {
+    b.addEventListener('click', function () { valesMes = somarMes(valesMes, +b.getAttribute('data-cp-vales-mes')); carregarVales(); });
+  });
+  $('[data-cp-vales-hoje]', dlgVales).addEventListener('click', function () { valesMes = mesDeHoje(); carregarVales(); });
+  $('[data-cp-vales-novo]', dlgVales).addEventListener('click', function () { fechar(dlgVales); abrirConta(null, { vale: true }); });
+
   /* ------------------------------------------------------------ cliques gerais */
   root.addEventListener('click', function (e) {
     var t = e.target.closest ? e.target : e.target.parentElement;
     if (!t) return;
     if (t.closest('[data-cp-nova]')) { abrirConta(null); return; }
+    if (t.closest('[data-cp-vales]')) { abrirVales(); return; }
     var ab = t.closest('[data-cp-abrir]');
     if (ab) { var alvo = document.getElementById(ab.getAttribute('data-cp-abrir')); if (alvo) abrir(alvo); return; }
     var ac = t.closest('[data-cp-acao]');

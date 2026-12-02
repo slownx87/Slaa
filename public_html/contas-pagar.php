@@ -180,12 +180,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+/* ------------------------------------------------------------------ vales do mês (JSON para a janela "Vales") */
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['vales'])) {
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    try {
+        cp_ensure_tables();
+        echo json_encode(cp_vales_do_mes((string)$_GET['vales']), JSON_UNESCAPED_UNICODE);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['erro' => vn_public_error($e, 'contas-pagar')], JSON_UNESCAPED_UNICODE);
+    }
+    exit;
+}
+
 /* ------------------------------------------------------------------ leitura (GET) */
 $flash = $_SESSION['cp_flash'] ?? null;
 unset($_SESSION['cp_flash']);
 
 $erroTela = '';
-$contas = []; $resumo = []; $resumoPriv = null; $fotosPorConta = []; $series = []; $parcelamentos = [];
+$contas = []; $resumo = []; $resumoPriv = null; $fotosPorConta = []; $series = []; $parcelamentos = []; $funcionarios = [];
 try {
     cp_ensure_tables();
     // uma única vez: contas repetidas que foram criadas adiantadas (vários meses, ou logo ao pagar) voltam a aparecer só 7 dias antes de vencer
@@ -197,6 +211,7 @@ try {
     $contas = cp_listar($ver, $q, $hoje, $de);
     $fotosPorConta = cp_fotos_das_contas(array_column($contas, 'id'));
     $series = cp_recorrentes_ativas();
+    $funcionarios = cp_funcionarios();
     $parcelamentos = cp_resumo_parcelamentos(array_column($contas, 'parcelamento_id'));
 } catch (Throwable $e) {
     $erroTela = vn_public_error($e, 'contas-pagar');
@@ -355,6 +370,7 @@ vn_ui_shell_start('A Pagar', 'contas-pagar', [
     <div class="cb-head-text"><strong>Contas a pagar</strong><span>O que falta pagar, por urgência. Cada conta é pública ou privada.</span></div>
     <div class="cb-head-acts">
         <?php if ($series): ?><button type="button" class="cb-btn" data-cp-abrir="cpDlgSeries"><span class="material-symbols-outlined" aria-hidden="true">event_repeat</span>Contas fixas (<?php echo count($series); ?>)</button><?php endif; ?>
+        <button type="button" class="cb-btn" data-cp-vales><span class="material-symbols-outlined" aria-hidden="true">payments</span>Vales</button>
         <button type="button" class="cb-btn pri cb-primary" data-cp-nova><span class="material-symbols-outlined" aria-hidden="true">add</span>Nova conta</button>
     </div>
 </div>
@@ -456,9 +472,18 @@ vn_ui_shell_start('A Pagar', 'contas-pagar', [
         <input type="hidden" name="token" value="">
         <input type="hidden" name="ver" value="<?php echo vn_h($ver); ?>"><input type="hidden" name="q" value="<?php echo vn_h($q); ?>"><input type="hidden" name="de" value="<?php echo vn_h($de); ?>">
         <div class="cb-sheet-head"><h3 id="cpContaTitulo" data-cp-titulo>Nova conta</h3>
+            <button type="button" class="cp-vale-chip" data-cp-tipo-toggle aria-pressed="false" title="Vale: dinheiro que o funcionário pega adiantado e que é descontado do salário">Vale de funcionário</button>
             <button type="button" class="cb-x" data-cp-fechar aria-label="Fechar"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></div>
         <div class="cb-sheet-body">
             <div class="cb-form cp-duas">
+                <div class="cb-f full" data-cp-vale hidden><label for="cpFuncionario">Funcionário *</label>
+                    <select id="cpFuncionario">
+                        <option value="">Escolha o funcionário…</option>
+                        <?php foreach ($funcionarios as $fn): ?><option value="<?php echo vn_h($fn); ?>"><?php echo vn_h($fn); ?></option><?php endforeach; ?>
+                        <option value="__outro">Outro (digitar o nome)…</option>
+                    </select>
+                    <input id="cpFuncionarioOutro" type="text" maxlength="180" placeholder="Nome do funcionário" autocomplete="off" hidden>
+                    <small class="cp-ajuda">O vale fica no nome dele e aparece em "Vales", para descontar no salário.</small></div>
                 <div class="cb-f full"><label for="cpDescricao">O que é a conta? *</label><input id="cpDescricao" name="descricao" required maxlength="200" placeholder="Ex.: Aluguel da loja, Conta de luz"></div>
                 <div class="cb-f"><label for="cpValor" data-cp-rot-valor>Valor (R$) *</label><input id="cpValor" name="valor" required inputmode="numeric" autocomplete="off" placeholder="0,00" data-cp-money></div>
                 <div class="cb-f"><label for="cpVenc" data-cp-rot-venc>Vencimento *</label><input id="cpVenc" name="vencimento" type="date" required></div>
@@ -469,8 +494,8 @@ vn_ui_shell_start('A Pagar', 'contas-pagar', [
             <details class="cb-more" data-cp-mais>
                 <summary>Mais opções <span class="cp-mais-dica">fornecedor, parcelar, repetir, boleto, anexos</span></summary>
                 <div class="cb-form cp-duas">
-                    <div class="cb-f"><label for="cpFornecedor">Fornecedor</label><input id="cpFornecedor" name="fornecedor" maxlength="180" placeholder="Quem vai receber"></div>
-                    <div class="cb-f"><label for="cpCategoria">Categoria</label><input id="cpCategoria" name="categoria" maxlength="60" list="cpCategorias" placeholder="Escolha ou digite"></div>
+                    <div class="cb-f" data-cp-so-conta><label for="cpFornecedor">Fornecedor</label><input id="cpFornecedor" name="fornecedor" maxlength="180" placeholder="Quem vai receber"></div>
+                    <div class="cb-f" data-cp-so-conta><label for="cpCategoria">Categoria</label><input id="cpCategoria" name="categoria" maxlength="60" list="cpCategorias" placeholder="Escolha ou digite"></div>
                     <div class="cb-f full" data-cp-so-nova><label for="cpCondicao">Forma de pagamento</label>
                         <select id="cpCondicao" name="condicao"><option value="avista">À vista (uma conta só)</option><option value="parcelado">Parcelado (entrada + parcelas)</option></select></div>
                     <div class="cb-f" data-cp-so-nova data-cp-parc hidden><label for="cpEntradaTipo">Entrada</label>
@@ -527,6 +552,25 @@ vn_ui_shell_start('A Pagar', 'contas-pagar', [
         <input type="hidden" name="acao" value="excluir_conta"><input type="hidden" name="conta_id" value="0">
         <input type="hidden" name="ver" value="<?php echo vn_h($ver); ?>"><input type="hidden" name="q" value="<?php echo vn_h($q); ?>"><input type="hidden" name="de" value="<?php echo vn_h($de); ?>">
     </form>
+</div></dialog>
+
+<!-- Vales dos funcionários: total por funcionário no mês, para descontar no salário. -->
+<dialog class="cb-sheet largo" id="cpDlgVales" aria-labelledby="cpValesTitulo"><div class="cb-sheet-in">
+    <div class="cb-sheet-head"><h3 id="cpValesTitulo">Vales dos funcionários<small>Valores que pegaram adiantado, para descontar no salário</small></h3>
+        <button type="button" class="cb-x" data-cp-fechar aria-label="Fechar"><span class="material-symbols-outlined" aria-hidden="true">close</span></button></div>
+    <div class="cb-sheet-body">
+        <div class="cp-vales-nav">
+            <button type="button" class="cb-btn" data-cp-vales-mes="-1" aria-label="Mês anterior"><span class="material-symbols-outlined cp-volta" aria-hidden="true">chevron_right</span></button>
+            <strong data-cp-vales-rotulo>—</strong>
+            <button type="button" class="cb-btn" data-cp-vales-mes="1" aria-label="Próximo mês"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </div>
+        <div data-cp-vales-corpo role="status" aria-live="polite">Carregando…</div>
+    </div>
+    <div class="cb-sheet-foot">
+        <button type="button" class="cb-btn" data-cp-vales-hoje>Este mês</button>
+        <button type="button" class="cb-btn" data-cp-vales-copiar data-copy="" data-copy-ok="Resumo copiado.">Copiar resumo</button>
+        <button type="button" class="cb-btn pri push" data-cp-vales-novo><span class="material-symbols-outlined" aria-hidden="true">add</span>Novo vale</button>
+    </div>
 </div></dialog>
 
 <dialog class="cb-sheet" id="cpDlgSeries" aria-labelledby="cpSeriesTitulo"><div class="cb-sheet-in">

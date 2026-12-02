@@ -172,3 +172,32 @@ html[data-theme="dark"] .cp-resumo-parc{color:#bfdbfe;background:rgba(59,130,246
 .cp-pdf-acoes{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:6px}
 .cp-pdf-acoes .vn-mini-btn{padding:4px 8px;min-height:32px}
 [data-baixar][aria-busy="true"]{opacity:.6;pointer-events:none}
+
+/* ------------------------------------------------------------ vale de funcionário */
+.cp-vale-chip{margin-left:auto;margin-right:8px;flex:0 0 auto;min-height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text-soft);font:inherit;font-size:.8rem;font-weight:800;cursor:pointer;white-space:nowrap}
+.cp-vale-chip:hover{border-color:var(--primary);color:var(--primary-fg)}
+.cp-vale-chip[aria-pressed="true"]{background:var(--primary);border-color:var(--primary);color:#fff}
+@media(max-width:380px){.cp-vale-chip{padding:0 9px;font-size:.74rem}}
+#cpFuncionario,#cpFuncionarioOutro{width:100%}
+#cpFuncionarioOutro{margin-top:8px}
+.cp-vales-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.cp-vales-nav strong{flex:1;text-align:center;font-size:1.02rem;font-weight:800}
+.cp-vales-nav .cb-btn{min-width:46px;min-height:46px;padding:0}
+.cp-volta{transform:scaleX(-1)}   /* só existe o ícone chevron_right na fonte: o da esquerda é o mesmo espelhado */
+.cp-vales-total{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;margin-bottom:12px;border-radius:var(--radius);background:var(--primary-softer);border:1px solid var(--primary-soft);color:var(--primary-ink);font-weight:800}
+.cp-vales-total strong{font-size:1.15rem}
+html[data-theme="dark"] .cp-vales-total{color:#bfdbfe;background:rgba(59,130,246,.16);border-color:rgba(59,130,246,.4)}
+.cp-vale-func{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);margin-bottom:10px;overflow:hidden}
+.cp-vale-cab{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;background:var(--surface-2);border-bottom:1px solid var(--line)}
+.cp-vale-nome{display:flex;flex-direction:column;min-width:0}
+.cp-vale-nome strong{font-size:1rem;font-weight:800;overflow-wrap:anywhere}
+.cp-vale-nome small{color:var(--muted);font-weight:700;font-size:.76rem}
+.cp-vale-total{font-size:1.1rem;font-weight:900;white-space:nowrap}
+.cp-vale-itens{list-style:none;margin:0;padding:4px 14px 8px}
+.cp-vale-itens li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.cp-vale-itens li:last-child{border-bottom:0}
+.cp-vale-desc{min-width:0;font-size:.88rem;font-weight:600;overflow-wrap:anywhere}
+.cp-vale-val{font-weight:800;font-size:.92rem;white-space:nowrap}
+.cp-vale-estado{font-size:.7rem;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid var(--warn-line);background:var(--warn-bg);color:var(--warn-text);white-space:nowrap}
+.cp-vale-estado.pago{border-color:var(--ok-line);background:var(--ok-bg);color:var(--ok-text)}
+@media(max-width:520px){.cp-vale-itens li{grid-template-columns:minmax(0,1fr) auto}.cp-vale-estado{grid-column:2;justify-self:end}}
