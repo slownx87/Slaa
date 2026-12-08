@@ -173,3 +173,6 @@ html[data-theme="dark"] .nf-resumo dl>div.total dd{color:var(--text)}
 .nf-diag-link a{color:var(--primary-fg);font-weight:700}
 .nf-conf-cod{margin:0 0 14px}
 .nf-conf-form{display:block;margin:8px 0 0}
+.nf-inl{display:inline-block;margin:0}
+.nf-inl.push{margin-left:auto}
+.nf-limpar{margin:0 0 12px}

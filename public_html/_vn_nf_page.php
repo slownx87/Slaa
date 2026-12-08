@@ -91,9 +91,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $aba = 'nova';
             } else {
                 $r = nf_emitir($v['dados'], $usuario);
+                // "Corrigir": a nota nova substitui a recusada que foi corrigida (some da lista), em vez de ficarem as duas.
+                $corrige = (int)($_POST['corrige_id'] ?? 0);
+                if ($r['id'] > 0 && $corrige > 0 && $corrige !== (int)$r['id'] && nf_excluir_erro($corrige)['ok']) {
+                    $r['msg'] .= ' A nota recusada que você corrigiu foi substituída por esta.';
+                }
                 // Se a nota chegou a ser criada (mesmo recusada), volta para a lista: o formulário usado não vale mais.
                 nf_responder($r['ok'], $r['msg'], $r['id'] > 0 ? nf_url('notas') : nf_url('nova'), ['id' => $r['id']], $r['id'] > 0 || !vn_is_ajax());
             }
+        } elseif ($acao === 'nota_excluir') {
+            $r = nf_excluir_erro((int)($_POST['nota_id'] ?? 0));
+            nf_responder($r['ok'], $r['msg'], nf_url('notas', array_filter(['ver' => (string)($_POST['ver'] ?? '')])));
+        } elseif ($acao === 'notas_excluir_erros') {
+            $r = nf_excluir_erros();
+            $msg = $r['excluidas'] > 0 ? ($r['excluidas'] === 1 ? '1 nota recusada excluída.' : $r['excluidas'] . ' notas recusadas excluídas.') : 'Não havia nota recusada para excluir.';
+            if ($r['ficaram'] > 0) { $msg .= ' ' . $r['ficaram'] . ' ficou porque a cobrança já está paga.'; }
+            nf_responder(true, $msg, nf_url('notas'));
         } elseif ($acao === 'sync') {
             $r = nf_sincronizar((int)($_POST['nota_id'] ?? 0));
             if (vn_is_ajax()) {
@@ -264,10 +277,12 @@ if ($aba === 'cobrancas') {
 // Formulário de nova nota
 $clientes = [];
 $copiar = null;
+$corrigeId = 0;   // nota recusada que o formulário vai substituir (botão Corrigir)
 if ($aba === 'nova') {
     $clientes = nf_clientes();
     if ($formValores === null && !empty($_GET['copiar'])) {
         $copiar = nf_nota((int)$_GET['copiar']);
+        if ($copiar && $copiar['status'] === 'erro') { $corrigeId = (int)$copiar['id']; } else { $copiar = null; }
     }
 }
 
@@ -343,6 +358,10 @@ if ($aba === 'notas'):
     </form>
 </div>
 
+<?php if ($verNotas === 'erro' && $notas): ?>
+<form method="post" action="notas-fiscais.php" class="nf-limpar" data-danger data-confirm="Excluir TODAS as notas recusadas da lista? Notas emitidas ou canceladas não são afetadas."><input type="hidden" name="acao" value="notas_excluir_erros"><button type="submit" class="cb-btn sm bad"><span class="material-symbols-outlined" aria-hidden="true">delete</span>Excluir todas as recusadas</button></form>
+<?php endif; ?>
+
 <?php if (!$notas): ?>
     <div class="cb-empty">
         <span class="material-symbols-outlined" aria-hidden="true">description</span>
@@ -370,7 +389,8 @@ if ($aba === 'notas'):
             <div class="cb-acts">
                 <?php if ($aberta): ?><button type="button" class="cb-btn sm" data-nf-sync="<?php echo (int)$n['id']; ?>"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>Atualizar</button><?php endif; ?>
                 <?php if ($n['status'] === 'autorizada' && $n['link_pdf']): ?><a class="cb-btn sm" href="<?php echo vn_h(nf_url('notas', ['baixar' => 'pdf', 'id' => $n['id']])); ?>" data-baixar data-nome="nfse-<?php echo vn_h($n['numero_nfse'] ?: $n['id']); ?>.pdf"><span class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span>PDF</a><?php endif; ?>
-                <?php if ($n['status'] === 'erro'): ?><a class="cb-btn sm pri" href="<?php echo vn_h(nf_url('nova', ['copiar' => $n['id']])); ?>"><span class="material-symbols-outlined" aria-hidden="true">edit</span>Corrigir</a><?php endif; ?>
+                <?php if ($n['status'] === 'erro'): ?><a class="cb-btn sm pri" href="<?php echo vn_h(nf_url('nova', ['copiar' => $n['id']])); ?>"><span class="material-symbols-outlined" aria-hidden="true">edit</span>Corrigir</a>
+                <form method="post" action="notas-fiscais.php" class="nf-inl" data-danger data-confirm="Excluir a nota recusada de &quot;<?php echo vn_h($n['tomador_nome']); ?>&quot;? Ela some da lista."><input type="hidden" name="acao" value="nota_excluir"><input type="hidden" name="nota_id" value="<?php echo (int)$n['id']; ?>"><input type="hidden" name="ver" value="<?php echo vn_h($verNotas === 'todas' ? '' : $verNotas); ?>"><button type="submit" class="cb-btn sm bad icon" aria-label="Excluir nota recusada de <?php echo vn_h($n['tomador_nome']); ?>"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></form><?php endif; ?>
                 <button type="button" class="cb-btn sm icon" data-nf-abrir="nfDet<?php echo (int)$n['id']; ?>" aria-label="Ver detalhes da nota de <?php echo vn_h($n['tomador_nome']); ?>"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
             </div>
         </article>
@@ -427,6 +447,7 @@ if ($aba === 'notas'):
                 <button type="button" class="cb-btn bad push" data-nf-cancelar="<?php echo (int)$n['id']; ?>" data-nome="<?php echo vn_h($n['tomador_nome']); ?>"><span class="material-symbols-outlined" aria-hidden="true">close</span>Cancelar nota</button>
             <?php elseif ($n['status'] === 'erro'): ?>
                 <a class="cb-btn pri" href="<?php echo vn_h(nf_url('nova', ['copiar' => $n['id']])); ?>"><span class="material-symbols-outlined" aria-hidden="true">edit</span>Corrigir e emitir de novo</a>
+                <form method="post" action="notas-fiscais.php" class="nf-inl push" data-danger data-confirm="Excluir a nota recusada de &quot;<?php echo vn_h($n['tomador_nome']); ?>&quot;? Ela some da lista."><input type="hidden" name="acao" value="nota_excluir"><input type="hidden" name="nota_id" value="<?php echo (int)$n['id']; ?>"><button type="submit" class="cb-btn bad"><span class="material-symbols-outlined" aria-hidden="true">delete</span>Excluir nota</button></form>
             <?php elseif (in_array($n['status'], ['enviando', 'processando'], true)): ?>
                 <button type="button" class="cb-btn pri" data-nf-sync="<?php echo (int)$n['id']; ?>"><span class="material-symbols-outlined" aria-hidden="true">refresh</span>Atualizar situação</button>
             <?php endif; ?>
@@ -472,7 +493,7 @@ if ($aba === 'nova'):
     $venc = (string)($v['cob_vencimento'] ?? date('Y-m-d', strtotime('+7 days')));
     $forma = (string)($v['cob_forma'] ?? 'pix');
 ?>
-<?php if ($copiar): ?><div class="vn-alert info" role="note"><span>Dados copiados da nota recusada de <strong><?php echo vn_h($copiar['tomador_nome']); ?></strong>. Corrija o que for preciso e emita de novo.<?php if ((string)$copiar['mensagem'] !== ''): ?> Motivo da recusa: <?php echo vn_h(mb_substr((string)$copiar['mensagem'], 0, 300)); ?><?php endif; ?></span></div><?php endif; ?>
+<?php if ($copiar): ?><div class="vn-alert info" role="note"><span>Dados copiados da nota recusada de <strong><?php echo vn_h($copiar['tomador_nome']); ?></strong>. Corrija o que for preciso e emita de novo: a nova nota <strong>substitui</strong> a recusada.<?php if ((string)$copiar['mensagem'] !== ''): ?> Motivo da recusa: <?php echo vn_h(mb_substr((string)$copiar['mensagem'], 0, 300)); ?><?php endif; ?></span></div><?php endif; ?>
 <?php if ($formErros): ?><div class="vn-alert err" role="alert">Faltam ou estão errados <?php echo count($formErros); ?> campo(s). Confira os avisos em vermelho.</div><?php endif; ?>
 
 <script type="application/json" id="nfDados"><?php echo nf_json(['clientes' => $clientes, 'sede_ibge' => nf_cfg('municipio_ibge', NF_EMITENTE_IBGE), 'hoje' => $hoje]); ?></script>
@@ -480,6 +501,8 @@ if ($aba === 'nova'):
 <form method="post" action="notas-fiscais.php?aba=nova" id="nfForm" class="nf-form" novalidate autocomplete="off">
     <input type="hidden" name="acao" value="emitir">
     <input type="hidden" name="form_ref" value="<?php echo vn_h($formRef); ?>">
+    <?php if ($formValores !== null) { $corrigeId = (int)($formValores['corrige_id'] ?? 0); } ?>
+    <input type="hidden" name="corrige_id" value="<?php echo (int)$corrigeId; ?>">
 
     <div class="nf-main">
         <section class="nf-card" aria-labelledby="nfS1">

@@ -672,6 +672,9 @@ function nf_payload(array $n): array
     // Reforma tributária (NT 009): o leiaute nacional passou a exigir o indicador do destinatário (indDest).
     // 0 = o tomador da nota é também quem recebe o serviço. Sem isso a Focus recusa o XML ("expected is indDest").
     $p['indicador_destinatario'] = 0;
+    // O grupo de tributos da DPS exige informar os totais de tributos: 0 = não informar o valor aproximado (opcional por lei).
+    // Se o contador quiser informar o percentual do Simples, use Configuração > Avançado: {"indicador_total_tributacao": null, "percentual_total_tributos_simples_nacional": 6.0}
+    $p['indicador_total_tributacao'] = 0;
     $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
     $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
     $p['descricao_servico'] = (string)$n['descricao'];
@@ -689,6 +692,42 @@ function nf_payload(array $n): array
         }
     }
     return $p;
+}
+
+/* Exclui da lista uma nota RECUSADA (status erro) junto com a cobrança dela. Nota autorizada, cancelada ou em andamento
+   nunca é apagada (são documentos fiscais). Devolve ['ok' => bool, 'msg' => texto]. */
+function nf_excluir_erro(int $id): array
+{
+    $n = vn_fetch_one('SELECT id, status, tomador_nome FROM vn_nf_notas WHERE id = ?', [$id]);
+    if (!$n) {
+        return ['ok' => false, 'msg' => 'Nota não encontrada (talvez já tenha sido excluída).'];
+    }
+    if ($n['status'] !== 'erro') {
+        return ['ok' => false, 'msg' => 'Só dá para excluir nota recusada. Nota emitida ou cancelada fica guardada como documento fiscal.'];
+    }
+    $cob = vn_fetch_one('SELECT status FROM vn_nf_cobrancas WHERE nota_id = ?', [$id]);
+    if ($cob && $cob['status'] === 'paga') {
+        return ['ok' => false, 'msg' => 'A cobrança desta nota está marcada como paga. Desfaça o pagamento antes de excluir.'];
+    }
+    vn_exec('DELETE FROM vn_nf_cobrancas WHERE nota_id = ?', [$id]);
+    vn_exec('DELETE FROM vn_nf_textos WHERE nota_id = ?', [$id]);
+    vn_exec("DELETE FROM vn_nf_notas WHERE id = ? AND status = 'erro'", [$id]);
+    return ['ok' => true, 'msg' => 'Nota recusada excluída.'];
+}
+
+/* Exclui todas as notas recusadas. Devolve quantas saíram e quantas ficaram (cobrança paga). */
+function nf_excluir_erros(): array
+{
+    $ok = 0;
+    $ficou = 0;
+    foreach (vn_fetch_all("SELECT id FROM vn_nf_notas WHERE status = 'erro'") as $r) {
+        if (nf_excluir_erro((int)$r['id'])['ok']) {
+            $ok++;
+        } else {
+            $ficou++;
+        }
+    }
+    return ['excluidas' => $ok, 'ficaram' => $ficou];
 }
 
 function nf_nota(int $id): ?array
