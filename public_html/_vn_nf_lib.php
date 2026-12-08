@@ -904,18 +904,27 @@ function nf_cob_estado(array $c, string $hoje): string
     return ($c['vencimento'] ?? '') < $hoje ? 'atrasada' : 'aberta';
 }
 
+/* Primeiro dia do mês ('2026-12') e do mês seguinte. Filtro do mês por faixa de datas: comparar DATE_FORMAT(...) com texto
+   dá erro "Illegal mix of collations" em servidor cuja conexão usa outra ordenação de texto que o banco. */
+function nf_faixa_mes(string $mes): array
+{
+    $ini = preg_match('/^\d{4}-\d{2}$/', $mes) ? $mes . '-01' : date('Y-m-01');
+    return [$ini, date('Y-m-d', strtotime($ini . ' +1 month'))];
+}
+
 function nf_cob_resumo(string $hoje, string $mesAtual): array
 {
+    [$mesIni, $mesFim] = nf_faixa_mes($mesAtual);
     $r = vn_fetch_one(
         "SELECT
             COALESCE(SUM(CASE WHEN status = 'aberta' THEN valor END), 0) AS aberto,
             COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN valor END), 0) AS atrasado,
             COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN 1 END), 0) AS qtd_atrasada,
             COALESCE(SUM(CASE WHEN status = 'aberta' THEN 1 END), 0) AS qtd_aberta,
-            COALESCE(SUM(CASE WHEN status = 'paga' AND DATE_FORMAT(pago_em, '%Y-%m') = ? THEN valor END), 0) AS recebido_mes,
-            COALESCE(SUM(CASE WHEN status = 'paga' AND DATE_FORMAT(pago_em, '%Y-%m') = ? THEN 1 END), 0) AS qtd_recebida
+            COALESCE(SUM(CASE WHEN status = 'paga' AND pago_em >= ? AND pago_em < ? THEN valor END), 0) AS recebido_mes,
+            COALESCE(SUM(CASE WHEN status = 'paga' AND pago_em >= ? AND pago_em < ? THEN 1 END), 0) AS qtd_recebida
          FROM vn_nf_cobrancas",
-        [$hoje, $hoje, $mesAtual, $mesAtual]
+        [$hoje, $hoje, $mesIni, $mesFim, $mesIni, $mesFim]
     );
     return $r ?: ['aberto' => 0, 'atrasado' => 0, 'qtd_atrasada' => 0, 'qtd_aberta' => 0, 'recebido_mes' => 0, 'qtd_recebida' => 0];
 }

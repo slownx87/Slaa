@@ -195,17 +195,18 @@ $pend = nf_pendencias();
 $servicos = nf_servicos();
 $ativa = $aba === 'cobrancas' ? 'notas-cobrancas' : 'notas-fiscais';
 
-// KPIs de notas
+// KPIs de notas (mês por faixa de datas, sem comparar texto de DATE_FORMAT: ver nf_faixa_mes)
+[$mesIni, $mesFim] = nf_faixa_mes($mesAtual);
 $kN = vn_fetch_one(
     "SELECT
-        COALESCE(SUM(CASE WHEN status = 'autorizada' AND DATE_FORMAT(criado_em, '%Y-%m') = ? THEN valor END), 0) AS v_mes,
-        COALESCE(SUM(CASE WHEN status = 'autorizada' AND DATE_FORMAT(criado_em, '%Y-%m') = ? THEN 1 END), 0) AS q_mes,
+        COALESCE(SUM(CASE WHEN status = 'autorizada' AND criado_em >= ? AND criado_em < ? THEN valor END), 0) AS v_mes,
+        COALESCE(SUM(CASE WHEN status = 'autorizada' AND criado_em >= ? AND criado_em < ? THEN 1 END), 0) AS q_mes,
         COALESCE(SUM(CASE WHEN status IN ('enviando','processando') THEN 1 END), 0) AS q_andamento,
         COALESCE(SUM(CASE WHEN status = 'erro' THEN 1 END), 0) AS q_erro,
         COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 END), 0) AS q_ok,
         COUNT(*) AS q_todas
      FROM vn_nf_notas",
-    [$mesAtual, $mesAtual]
+    [$mesIni, $mesFim, $mesIni, $mesFim]
 ) ?: [];
 
 $verNotas = (string)($_GET['ver'] ?? 'todas');
