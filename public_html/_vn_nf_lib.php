@@ -669,6 +669,9 @@ function nf_payload(array $n): array
         $p['telefone_tomador'] = nf_digits($n['tomador_telefone']);
     }
     $p['email_tomador'] = (string)$n['tomador_email'];
+    // Reforma tributária (NT 009): o leiaute nacional passou a exigir o indicador do destinatário (indDest).
+    // 0 = o tomador da nota é também quem recebe o serviço. Sem isso a Focus recusa o XML ("expected is indDest").
+    $p['indicador_destinatario'] = 0;
     $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
     $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
     $p['descricao_servico'] = (string)$n['descricao'];
