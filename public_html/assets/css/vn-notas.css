@@ -169,3 +169,5 @@ html[data-theme="dark"] .nf-resumo dl>div.total dd{color:var(--text)}
 
 .nf-link-orig{margin:12px 0 0;font-size:.8rem;font-weight:600;color:var(--muted)}
 .nf-link-orig a{color:var(--primary-fg);font-weight:700}
+.nf-diag-link{margin:18px 0 0;font-size:.8rem;color:var(--muted)}
+.nf-diag-link a{color:var(--primary-fg);font-weight:700}

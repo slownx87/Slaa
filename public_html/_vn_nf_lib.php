@@ -66,22 +66,16 @@ function nf_ensure_tables(): void
         servico_id INT NULL,
         servico_nome VARCHAR(120) NOT NULL,
         servico_codigo VARCHAR(6) NOT NULL,
-        descricao TEXT NOT NULL,
         valor DECIMAL(12,2) NOT NULL DEFAULT 0,
         competencia DATE NOT NULL,
         local_ibge VARCHAR(7) NOT NULL,
         iss_retido TINYINT(1) NOT NULL DEFAULT 0,
         numero_nfse VARCHAR(40) NULL,
         codigo_verificacao VARCHAR(80) NULL,
-        link_pdf VARCHAR(600) NULL,
-        link_xml VARCHAR(600) NULL,
-        mensagem TEXT NULL,
-        resposta MEDIUMTEXT NULL,
         criado_por VARCHAR(80) NULL,
         criado_em DATETIME NOT NULL,
         atualizado_em DATETIME NULL,
         cancelada_em DATETIME NULL,
-        cancel_motivo VARCHAR(255) NULL,
         UNIQUE KEY uq_vn_nf_ref (ref),
         INDEX (status),
         INDEX (criado_em)
@@ -105,6 +99,83 @@ function nf_ensure_tables(): void
         INDEX (status),
         INDEX (vencimento)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    // Textos longos da nota (descrição, avisos, links, resposta da Focus) ficam em tabela própria:
+    // assim a tabela principal cabe no limite de tamanho de linha do InnoDB mesmo em servidor com configuração antiga.
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_textos (
+        nota_id INT NOT NULL PRIMARY KEY,
+        descricao TEXT NULL,
+        mensagem TEXT NULL,
+        link_pdf TEXT NULL,
+        link_xml TEXT NULL,
+        cancel_motivo TEXT NULL,
+        resposta MEDIUMTEXT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    nf_migrar_legado();
+}
+
+const NF_COLS_TEXTO = ['descricao', 'mensagem', 'link_pdf', 'link_xml', 'cancel_motivo', 'resposta'];
+
+/* Servidor que já criou a tabela no formato antigo (textos dentro de vn_nf_notas): passa tudo para vn_nf_textos. */
+function nf_migrar_legado(): void
+{
+    if (!vn_column_exists('vn_nf_notas', 'descricao')) {
+        return;
+    }
+    $cols = [];
+    foreach (NF_COLS_TEXTO as $c) {
+        $cols[] = vn_column_exists('vn_nf_notas', $c) ? "`$c`" : 'NULL';
+    }
+    vn_exec('INSERT IGNORE INTO vn_nf_textos (nota_id, ' . implode(', ', array_map(function ($c) { return "`$c`"; }, NF_COLS_TEXTO)) . ') SELECT id, ' . implode(', ', $cols) . ' FROM vn_nf_notas');
+    foreach (NF_COLS_TEXTO as $c) {
+        if (vn_column_exists('vn_nf_notas', $c)) {
+            vn_exec("ALTER TABLE vn_nf_notas DROP COLUMN `$c`");
+        }
+    }
+}
+
+/* Grava um ou mais textos longos da nota (cria a linha se ainda não existe). */
+function nf_textos_set(int $id, array $campos): void
+{
+    $cols = ['nota_id'];
+    $ph = ['?'];
+    $vals = [$id];
+    $upd = [];
+    foreach ($campos as $c => $v) {
+        if (!in_array($c, NF_COLS_TEXTO, true)) {
+            continue;
+        }
+        $cols[] = "`$c`";
+        $ph[] = '?';
+        $vals[] = $v;
+        $upd[] = "`$c` = VALUES(`$c`)";
+    }
+    if (count($cols) === 1) {
+        return;
+    }
+    vn_exec('INSERT INTO vn_nf_textos (' . implode(', ', $cols) . ') VALUES (' . implode(', ', $ph) . ') ON DUPLICATE KEY UPDATE ' . implode(', ', $upd), $vals);
+}
+
+/* Parte dos campos que vai para vn_nf_notas e parte que vai para vn_nf_textos; atualiza as duas. */
+function nf_nota_atualizar(int $id, array $campos): void
+{
+    $texto = [];
+    $sets = [];
+    $vals = [];
+    foreach ($campos as $c => $v) {
+        if (in_array($c, NF_COLS_TEXTO, true)) {
+            $texto[$c] = $v;
+            continue;
+        }
+        $sets[] = "`$c` = ?";
+        $vals[] = $v;
+    }
+    if ($sets) {
+        $vals[] = $id;
+        vn_exec('UPDATE vn_nf_notas SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+    }
+    nf_textos_set($id, $texto);
 }
 
 /* ------------------------------------------------------------ configuração */
@@ -591,7 +662,10 @@ function nf_payload(array $n): array
 
 function nf_nota(int $id): ?array
 {
-    return vn_fetch_one('SELECT * FROM vn_nf_notas WHERE id = ?', [$id]);
+    return vn_fetch_one(
+        'SELECT n.*, t.descricao, t.mensagem, t.link_pdf, t.link_xml, t.cancel_motivo FROM vn_nf_notas n LEFT JOIN vn_nf_textos t ON t.nota_id = n.id WHERE n.id = ?',
+        [$id]
+    );
 }
 
 /* Guarda na nota o que a Focus respondeu (status, número, links, mensagem) e acerta a cobrança junto. */
@@ -631,14 +705,7 @@ function nf_aplicar_resposta(int $id, array $r, string $statusPadrao = 'processa
     if ($st === 'cancelada') {
         $campos['cancelada_em'] = date('Y-m-d H:i:s');
     }
-    $sets = [];
-    $vals = [];
-    foreach ($campos as $c => $v) {
-        $sets[] = "`$c` = ?";
-        $vals[] = $v;
-    }
-    $vals[] = $id;
-    vn_exec('UPDATE vn_nf_notas SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+    nf_nota_atualizar($id, $campos);
     nf_acertar_cobranca($id, $st);
     return $st;
 }
@@ -667,16 +734,17 @@ function nf_emitir(array $d, string $usuario): array
     }
     $agora = date('Y-m-d H:i:s');
     vn_exec(
-        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, descricao, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
             $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_email'],
             $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
-            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['descricao'],
+            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'],
             $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
         ]
     );
     $id = vn_last_id();
+    nf_textos_set($id, ['descricao' => $d['descricao']]);
     vn_exec(
         'INSERT INTO vn_nf_cobrancas (nota_id, cliente_id, cliente_nome, telefone, valor, vencimento, forma, status, observacao, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [$id, $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_telefone'], $d['valor'], $d['cob_vencimento'], $d['cob_forma'], 'aberta', $d['cob_obs'] !== '' ? $d['cob_obs'] : null, $agora]
@@ -686,7 +754,7 @@ function nf_emitir(array $d, string $usuario): array
     $r = nf_http('POST', '/v2/nfsen?ref=' . rawurlencode($ref), nf_payload($nota));
     if ($r['erro'] !== '') {
         // Sem resposta: pode ou não ter chegado. Fica "enviando" até alguém clicar em Atualizar.
-        vn_exec('UPDATE vn_nf_notas SET mensagem = ?, atualizado_em = ? WHERE id = ?', [$r['erro'] . ' Clique em Atualizar para conferir se a nota foi criada.', $agora, $id]);
+        nf_nota_atualizar($id, ['mensagem' => $r['erro'] . ' Clique em Atualizar para conferir se a nota foi criada.', 'atualizado_em' => $agora]);
         return ['ok' => false, 'id' => $id, 'msg' => $r['erro'] . ' A nota ficou na lista como "Enviando": use Atualizar para conferir.'];
     }
     if ($r['http'] >= 200 && $r['http'] < 300) {
@@ -698,7 +766,7 @@ function nf_emitir(array $d, string $usuario): array
     }
     // Recusada na hora (campo faltando, token errado...): a nota e a cobrança ficam marcadas como erro.
     $msg = nf_erro_texto($r);
-    vn_exec("UPDATE vn_nf_notas SET status = 'erro', mensagem = ?, resposta = ?, atualizado_em = ? WHERE id = ?", [$msg, mb_substr($r['raw'], 0, 60000), $agora, $id]);
+    nf_nota_atualizar($id, ['status' => 'erro', 'mensagem' => $msg, 'resposta' => mb_substr($r['raw'], 0, 60000), 'atualizado_em' => $agora]);
     nf_acertar_cobranca($id, 'erro');
     return ['ok' => false, 'id' => $id, 'msg' => 'A Focus não aceitou a nota: ' . $msg];
 }
@@ -719,7 +787,7 @@ function nf_sincronizar(int $id): array
     }
     if ($r['http'] === 404) {
         if ($n['status'] === 'enviando') {
-            vn_exec("UPDATE vn_nf_notas SET status = 'erro', mensagem = ?, atualizado_em = ? WHERE id = ?", ['A nota não chegou à Focus. Emita de novo.', date('Y-m-d H:i:s'), $id]);
+            nf_nota_atualizar($id, ['status' => 'erro', 'mensagem' => 'A nota não chegou à Focus. Emita de novo.', 'atualizado_em' => date('Y-m-d H:i:s')]);
             nf_acertar_cobranca($id, 'erro');
             return ['ok' => true, 'status' => 'erro', 'msg' => 'A nota não chegou à Focus.'];
         }
@@ -754,11 +822,11 @@ function nf_cancelar(int $id, string $motivo): array
     if ($r['http'] < 200 || $r['http'] >= 300) {
         return ['ok' => false, 'msg' => 'A Focus não cancelou: ' . nf_erro_texto($r)];
     }
-    vn_exec('UPDATE vn_nf_notas SET cancel_motivo = ? WHERE id = ?', [$motivo, $id]);
+    nf_textos_set($id, ['cancel_motivo' => $motivo]);
     $j = $r['json'] ?? [];
     $st = nf_status_focus((string)($j['status'] ?? 'cancelado'));
     if ($st === 'cancelada' || !isset($j['status'])) {
-        vn_exec("UPDATE vn_nf_notas SET status = 'cancelada', cancelada_em = ?, atualizado_em = ?, resposta = ? WHERE id = ?", [date('Y-m-d H:i:s'), date('Y-m-d H:i:s'), mb_substr($r['raw'], 0, 60000), $id]);
+        nf_nota_atualizar($id, ['status' => 'cancelada', 'cancelada_em' => date('Y-m-d H:i:s'), 'atualizado_em' => date('Y-m-d H:i:s'), 'resposta' => mb_substr($r['raw'], 0, 60000)]);
         nf_acertar_cobranca($id, 'cancelada');
         return ['ok' => true, 'msg' => 'Nota cancelada. A cobrança dela também foi cancelada.'];
     }
@@ -791,6 +859,11 @@ function nf_baixar(array $n, string $tipo): void
     if (!$permitido) {
         http_response_code(403);
         echo 'Endereço não permitido.';
+        exit;
+    }
+    if (!function_exists('curl_init')) {
+        http_response_code(500);
+        echo 'O servidor não tem a extensão cURL ligada (peça à hospedagem).';
         exit;
     }
     $ch = curl_init($url);
