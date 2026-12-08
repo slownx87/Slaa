@@ -173,6 +173,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (strlen($cod) !== 6) { throw new RuntimeException('O código de tributação nacional tem 6 números (ex.: 01.07.01 → 010701). O contador informa.'); }
             vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, criado_em) VALUES (?, ?, ?)', [$nome, $cod, date('Y-m-d H:i:s')]);
             nf_responder(true, 'Serviço cadastrado.', nf_url('config'));
+        } elseif ($acao === 'serv_conferir') {
+            nf_cfg_set('servicos_conferidos', '1');
+            nf_responder(true, 'Certo: códigos dos serviços marcados como confirmados.', nf_url('config'));
         } elseif ($acao === 'serv_del') {
             vn_exec('DELETE FROM vn_nf_servicos WHERE id = ?', [(int)($_POST['serv_id'] ?? 0)]);
             nf_responder(true, 'Serviço removido da lista (as notas já emitidas continuam como estão).', nf_url('config'));
@@ -181,7 +184,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } catch (Throwable $e) {
         $msg = $e instanceof RuntimeException ? $e->getMessage() : vn_public_error($e, 'notas-fiscais');
-        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
+        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del', 'serv_conferir'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
         nf_responder(false, $msg, $volta);
     }
 }
@@ -707,6 +710,10 @@ if ($aba === 'config'):
 
     <section class="nf-card">
         <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">sell</span></span><div><h2>Serviços da nota</h2><p>O código de tributação nacional (6 números, ex.: 01.07.01) vem da lista de serviços e o contador diz qual usar. O nome é só para você escolher na hora de emitir.</p></div></header>
+        <?php if ($servicos && nf_cfg('servicos_conferidos') === '0'): ?>
+            <div class="vn-alert warn nf-conf-cod" role="note"><span class="material-symbols-outlined" aria-hidden="true">info</span><span><strong>Serviços cadastrados pelos documentos da VN</strong> (atividades do CNPJ). Os códigos de tributação são <strong>sugestões</strong>: confirme com o contador. Em produção, a emissão só libera depois que você confirmar.
+                <form method="post" action="notas-fiscais.php?aba=config" class="nf-conf-form"><input type="hidden" name="acao" value="serv_conferir"><button type="submit" class="cb-btn sm">Já confirmei com o contador</button></form></span></div>
+        <?php endif; ?>
         <?php if ($servicos): ?>
             <ul class="nf-servs">
                 <?php foreach ($servicos as $s): ?>

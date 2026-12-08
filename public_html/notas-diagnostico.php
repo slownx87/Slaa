@@ -142,6 +142,9 @@ try {
     nf_ensure_tables();
     nd_add('Configuração', 'Ambiente', 'ok', nf_ambiente() === 'producao' ? 'Produção (nota valendo)' : 'Teste (homologação)');
     nd_add('Configuração', 'Token da Focus', nf_token() !== '' ? 'ok' : 'aviso', nf_token() !== '' ? 'salvo (' . nf_token_mascara(nf_token()) . ')' : 'ainda não salvo para este ambiente');
+    $nServ = count(nf_servicos());
+    nd_add('Configuração', 'Serviços da nota', $nServ === 0 ? 'aviso' : (nf_cfg('servicos_conferidos') === '0' ? 'aviso' : 'ok'),
+        $nServ . ' cadastrado(s)' . (nf_cfg('servicos_conferidos') === '0' ? ' · códigos ainda sem confirmação do contador' : ''));
     $pend = nf_pendencias();
     nd_add('Configuração', 'Pronto para emitir', $pend ? 'aviso' : 'ok', $pend ? implode(' ', $pend) : 'sim');
 } catch (Throwable $e) {

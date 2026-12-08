@@ -113,6 +113,32 @@ function nf_ensure_tables(): void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
     nf_migrar_legado();
+    nf_semear_servicos();
+}
+
+/* Serviços da VN System tirados dos documentos da empresa (comprovante de CNPJ, CADESP e contrato social):
+   atividades de SERVIÇO do CNAE principal e secundários. As demais atividades (comércio) não emitem nota de serviço.
+   O código de tributação nacional é SUGESTÃO: o contador confirma antes de emitir em produção. */
+const NF_SERVICOS_VN = [
+    ['Instalação e manutenção elétrica', '070201'],                       // CNAE 43.21-5/00
+    ['Monitoramento de sistemas de segurança eletrônico', '110201'],      // CNAE 80.20-0/01
+];
+
+/* Cadastra os serviços acima uma única vez (na primeira abertura). Se a lista já tinha serviços, não mexe nela.
+   Apagar um serviço depois não faz ele voltar. */
+function nf_semear_servicos(): void
+{
+    if (nf_cfg('servicos_semeados') !== '') {
+        return;
+    }
+    $jaTem = (int)(vn_fetch_one('SELECT COUNT(*) c FROM vn_nf_servicos')['c'] ?? 0) > 0;
+    if (!$jaTem) {
+        foreach (NF_SERVICOS_VN as $s) {
+            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, criado_em) VALUES (?, ?, ?)', [$s[0], $s[1], date('Y-m-d H:i:s')]);
+        }
+    }
+    nf_cfg_set('servicos_conferidos', $jaTem ? '1' : '0');
+    nf_cfg_set('servicos_semeados', date('Y-m-d H:i:s'));
 }
 
 const NF_COLS_TEXTO = ['descricao', 'mensagem', 'link_pdf', 'link_xml', 'cancel_motivo', 'resposta'];
@@ -247,6 +273,8 @@ function nf_pendencias(): array
     }
     if (!nf_servicos()) {
         $p[] = 'Cadastre ao menos um serviço (nome e código de tributação nacional, que o contador informa).';
+    } elseif (nf_ambiente() === 'producao' && nf_cfg('servicos_conferidos') === '0') {
+        $p[] = 'Confirme com o contador os códigos dos serviços cadastrados e clique em "Já confirmei" em Configuração.';
     }
     return $p;
 }
