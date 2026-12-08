@@ -1,0 +1,927 @@
+<?php
+/*
+    VN System - Notas fiscais de serviço (NFS-e Nacional) pela Focus NFe.
+
+    - Emite a nota da VN System pela API da Focus (token no banco, só o administrador vê; não vai no código nem no zip).
+    - Todos os campos que a nota exige são conferidos AQUI no servidor (e também na tela): nada vai à Focus incompleto.
+    - Cada nota gera uma "outra cobrança" (tabela própria vn_nf_cobrancas), separada de Cobranças/Mensalidades.
+    - Ambiente de teste (homologação) é o padrão. Produção só quando alguém trocar de propósito em "Configuração".
+    - A tela fica em notas-fiscais.php; o visual em assets/css/vn-notas.css e assets/js/vn-notas.js.
+
+    Aviso: os nomes dos campos enviados à Focus (nf_payload) seguem a documentação da NFS-e Nacional da Focus.
+    Se a prefeitura/Focus pedir algum campo a mais, ele entra em "Configuração > Avançado > campos extras" sem mexer no código.
+*/
+if (defined('VN_NF_LIB')) {
+    return;
+}
+define('VN_NF_LIB', true);
+
+const NF_EMITENTE_NOME = 'VN SYSTEM LTDA';
+const NF_EMITENTE_CNPJ = '58181863000192';
+const NF_EMITENTE_IBGE = '3547809';   // Santo André/SP
+
+const NF_UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO'];
+
+const NF_FORMAS = ['pix' => 'PIX', 'boleto' => 'Boleto', 'transferencia' => 'Transferência', 'dinheiro' => 'Dinheiro', 'cartao' => 'Cartão'];
+
+/* ---------------------------------------------------------------- tabelas */
+function nf_ensure_tables(): void
+{
+    static $feito = false;
+    if ($feito) {
+        return;
+    }
+    $feito = true;
+
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_config (
+        chave VARCHAR(60) NOT NULL PRIMARY KEY,
+        valor TEXT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_servicos (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        nome VARCHAR(120) NOT NULL,
+        codigo VARCHAR(6) NOT NULL,
+        criado_em DATETIME NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_notas (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        ref VARCHAR(80) NOT NULL,
+        ambiente VARCHAR(12) NOT NULL DEFAULT 'homologacao',
+        status VARCHAR(20) NOT NULL DEFAULT 'enviando',
+        cliente_id INT NULL,
+        tomador_nome VARCHAR(180) NOT NULL,
+        tomador_doc VARCHAR(14) NOT NULL,
+        tomador_email VARCHAR(160) NOT NULL,
+        tomador_telefone VARCHAR(30) NULL,
+        tomador_cep VARCHAR(8) NOT NULL,
+        tomador_logradouro VARCHAR(190) NOT NULL,
+        tomador_numero VARCHAR(20) NOT NULL,
+        tomador_complemento VARCHAR(120) NULL,
+        tomador_bairro VARCHAR(120) NOT NULL,
+        tomador_cidade VARCHAR(120) NOT NULL,
+        tomador_uf CHAR(2) NOT NULL,
+        tomador_ibge VARCHAR(7) NOT NULL,
+        servico_id INT NULL,
+        servico_nome VARCHAR(120) NOT NULL,
+        servico_codigo VARCHAR(6) NOT NULL,
+        descricao TEXT NOT NULL,
+        valor DECIMAL(12,2) NOT NULL DEFAULT 0,
+        competencia DATE NOT NULL,
+        local_ibge VARCHAR(7) NOT NULL,
+        iss_retido TINYINT(1) NOT NULL DEFAULT 0,
+        numero_nfse VARCHAR(40) NULL,
+        codigo_verificacao VARCHAR(80) NULL,
+        link_pdf VARCHAR(600) NULL,
+        link_xml VARCHAR(600) NULL,
+        mensagem TEXT NULL,
+        resposta MEDIUMTEXT NULL,
+        criado_por VARCHAR(80) NULL,
+        criado_em DATETIME NOT NULL,
+        atualizado_em DATETIME NULL,
+        cancelada_em DATETIME NULL,
+        cancel_motivo VARCHAR(255) NULL,
+        UNIQUE KEY uq_vn_nf_ref (ref),
+        INDEX (status),
+        INDEX (criado_em)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_cobrancas (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        nota_id INT NOT NULL,
+        cliente_id INT NULL,
+        cliente_nome VARCHAR(180) NOT NULL,
+        telefone VARCHAR(40) NULL,
+        valor DECIMAL(12,2) NOT NULL DEFAULT 0,
+        vencimento DATE NOT NULL,
+        forma VARCHAR(20) NOT NULL DEFAULT 'pix',
+        status VARCHAR(12) NOT NULL DEFAULT 'aberta',
+        pago_em DATE NULL,
+        pago_forma VARCHAR(20) NULL,
+        observacao TEXT NULL,
+        criado_em DATETIME NOT NULL,
+        UNIQUE KEY uq_vn_nf_cob_nota (nota_id),
+        INDEX (status),
+        INDEX (vencimento)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+
+/* ------------------------------------------------------------ configuração */
+function nf_cfg_all(bool $recarregar = false): array
+{
+    static $cache = null;
+    if ($cache === null || $recarregar) {
+        $cache = [];
+        foreach (vn_fetch_all('SELECT chave, valor FROM vn_nf_config') as $r) {
+            $cache[(string)$r['chave']] = (string)$r['valor'];
+        }
+    }
+    return $cache;
+}
+
+function nf_cfg(string $chave, string $padrao = ''): string
+{
+    $todas = nf_cfg_all();
+    return array_key_exists($chave, $todas) && $todas[$chave] !== '' ? $todas[$chave] : $padrao;
+}
+
+function nf_cfg_set(string $chave, string $valor): void
+{
+    vn_exec('REPLACE INTO vn_nf_config (chave, valor) VALUES (?, ?)', [$chave, $valor]);
+    nf_cfg_all(true);
+}
+
+function nf_ambiente(): string
+{
+    return nf_cfg('ambiente', 'homologacao') === 'producao' ? 'producao' : 'homologacao';
+}
+
+function nf_token(): string
+{
+    return trim(nf_cfg(nf_ambiente() === 'producao' ? 'token_producao' : 'token_homologacao'));
+}
+
+/* "••••9X2Z": o token nunca volta inteiro para a tela. */
+function nf_token_mascara(string $t): string
+{
+    $t = trim($t);
+    if ($t === '') {
+        return '';
+    }
+    return '••••' . substr($t, -4);
+}
+
+function nf_base_url(): string
+{
+    if (defined('VN_FOCUS_BASE_URL') && VN_FOCUS_BASE_URL) {
+        return rtrim((string)VN_FOCUS_BASE_URL, '/');
+    }
+    $o = trim(nf_cfg('focus_base_url'));
+    if ($o !== '') {
+        return rtrim($o, '/');
+    }
+    return nf_ambiente() === 'producao' ? 'https://api.focusnfe.com.br' : 'https://homologacao.focusnfe.com.br';
+}
+
+/* O que ainda falta para poder emitir (lista de frases; vazia = pronto). */
+function nf_pendencias(): array
+{
+    $p = [];
+    if (nf_token() === '') {
+        $p[] = 'Falta o token da Focus NFe do ambiente ' . (nf_ambiente() === 'producao' ? 'de produção' : 'de teste') . '.';
+    }
+    if (strlen(nf_digits(nf_cfg('inscricao_municipal'))) < 1) {
+        $p[] = 'Falta a Inscrição Municipal da VN System em Santo André.';
+    }
+    if (!nf_servicos()) {
+        $p[] = 'Cadastre ao menos um serviço (nome e código de tributação nacional, que o contador informa).';
+    }
+    return $p;
+}
+
+function nf_servicos(): array
+{
+    return vn_fetch_all('SELECT id, nome, codigo FROM vn_nf_servicos ORDER BY nome ASC');
+}
+
+/* -------------------------------------------------------------- validações */
+function nf_digits($v): string
+{
+    return preg_replace('/\D+/', '', (string)$v);
+}
+
+/* 11 números viram 000.000.000-00; 14 viram 00.000.000/0000-00; outro tamanho fica como veio. */
+function nf_doc_fmt($d): string
+{
+    $d = nf_digits($d);
+    if (strlen($d) === 11) {
+        return substr($d, 0, 3) . '.' . substr($d, 3, 3) . '.' . substr($d, 6, 3) . '-' . substr($d, 9);
+    }
+    if (strlen($d) === 14) {
+        return substr($d, 0, 2) . '.' . substr($d, 2, 3) . '.' . substr($d, 5, 3) . '/' . substr($d, 8, 4) . '-' . substr($d, 12);
+    }
+    return $d;
+}
+
+function nf_cpf_valido(string $cpf): bool
+{
+    $cpf = nf_digits($cpf);
+    if (strlen($cpf) !== 11 || preg_match('/^(\d)\1{10}$/', $cpf)) {
+        return false;
+    }
+    for ($t = 9; $t < 11; $t++) {
+        $soma = 0;
+        for ($i = 0; $i < $t; $i++) {
+            $soma += (int)$cpf[$i] * (($t + 1) - $i);
+        }
+        $dv = ((10 * $soma) % 11) % 10;
+        if ((int)$cpf[$t] !== $dv) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function nf_cnpj_valido(string $cnpj): bool
+{
+    $cnpj = nf_digits($cnpj);
+    if (strlen($cnpj) !== 14 || preg_match('/^(\d)\1{13}$/', $cnpj)) {
+        return false;
+    }
+    $pesos = [[5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2], [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]];
+    foreach ($pesos as $n => $pp) {
+        $soma = 0;
+        foreach ($pp as $i => $peso) {
+            $soma += (int)$cnpj[$i] * $peso;
+        }
+        $resto = $soma % 11;
+        $dv = $resto < 2 ? 0 : 11 - $resto;
+        if ((int)$cnpj[12 + $n] !== $dv) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function nf_data_valida(string $d): bool
+{
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m)) {
+        return false;
+    }
+    return (int)$m[1] >= 2000 && (int)$m[1] <= 2100 && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
+function nf_txt($v, int $max = 255): string
+{
+    $v = trim(preg_replace('/\s+/', ' ', (string)$v));
+    return mb_substr($v, 0, $max);
+}
+
+/*
+    Confere o formulário de nova nota. Devolve ['dados' => [...], 'erros' => [campo => mensagem]].
+    Nada é "perdoado": todo campo obrigatório vazio ou inválido entra em 'erros' (a tela mostra todos de uma vez).
+*/
+function nf_validar(array $p, array $servicos): array
+{
+    $e = [];
+    $d = [];
+    $hoje = date('Y-m-d');
+
+    $d['cliente_id'] = (int)($p['cliente_id'] ?? 0);
+    $d['form_ref'] = strtolower(preg_replace('/[^a-z0-9]/i', '', (string)($p['form_ref'] ?? '')));
+    if (strlen($d['form_ref']) < 10 || strlen($d['form_ref']) > 60) {
+        $e['form_ref'] = 'A página ficou desatualizada. Abra "Emitir nota" de novo.';
+    }
+
+    // Cliente (tomador)
+    $d['tomador_nome'] = nf_txt($p['tomador_nome'] ?? '', 180);
+    if (mb_strlen($d['tomador_nome']) < 3) {
+        $e['tomador_nome'] = 'Informe o nome ou a razão social do cliente.';
+    }
+
+    $d['tomador_doc'] = nf_digits($p['tomador_doc'] ?? '');
+    if ($d['tomador_doc'] === '') {
+        $e['tomador_doc'] = 'Informe o CPF ou o CNPJ do cliente.';
+    } elseif (strlen($d['tomador_doc']) === 11) {
+        if (!nf_cpf_valido($d['tomador_doc'])) {
+            $e['tomador_doc'] = 'Este CPF não é válido. Confira os números.';
+        }
+    } elseif (strlen($d['tomador_doc']) === 14) {
+        if (!nf_cnpj_valido($d['tomador_doc'])) {
+            $e['tomador_doc'] = 'Este CNPJ não é válido. Confira os números.';
+        }
+    } else {
+        $e['tomador_doc'] = 'CPF tem 11 números e CNPJ tem 14.';
+    }
+
+    $d['tomador_email'] = nf_txt($p['tomador_email'] ?? '', 160);
+    if ($d['tomador_email'] === '') {
+        $e['tomador_email'] = 'Informe o e-mail do cliente (a nota é enviada para ele).';
+    } elseif (!filter_var($d['tomador_email'], FILTER_VALIDATE_EMAIL)) {
+        $e['tomador_email'] = 'Este e-mail não parece válido.';
+    }
+
+    $d['tomador_telefone'] = nf_txt($p['tomador_telefone'] ?? '', 30);
+    $tel = nf_digits($d['tomador_telefone']);
+    if ($tel !== '' && (strlen($tel) < 10 || strlen($tel) > 13)) {
+        $e['tomador_telefone'] = 'Telefone com DDD, por exemplo (11) 91234-5678.';
+    }
+
+    $d['tomador_cep'] = nf_digits($p['tomador_cep'] ?? '');
+    if (strlen($d['tomador_cep']) !== 8) {
+        $e['tomador_cep'] = 'Informe o CEP com 8 números.';
+    }
+    $d['tomador_logradouro'] = nf_txt($p['tomador_logradouro'] ?? '', 190);
+    if ($d['tomador_logradouro'] === '') {
+        $e['tomador_logradouro'] = 'Informe a rua ou avenida.';
+    }
+    $d['tomador_numero'] = nf_txt($p['tomador_numero'] ?? '', 20);
+    if ($d['tomador_numero'] === '') {
+        $e['tomador_numero'] = 'Informe o número (ou S/N).';
+    }
+    $d['tomador_complemento'] = nf_txt($p['tomador_complemento'] ?? '', 120);
+    $d['tomador_bairro'] = nf_txt($p['tomador_bairro'] ?? '', 120);
+    if ($d['tomador_bairro'] === '') {
+        $e['tomador_bairro'] = 'Informe o bairro.';
+    }
+    $d['tomador_cidade'] = nf_txt($p['tomador_cidade'] ?? '', 120);
+    if ($d['tomador_cidade'] === '') {
+        $e['tomador_cidade'] = 'Informe a cidade.';
+    }
+    $d['tomador_uf'] = strtoupper(nf_txt($p['tomador_uf'] ?? '', 2));
+    if (!in_array($d['tomador_uf'], NF_UFS, true)) {
+        $e['tomador_uf'] = 'Escolha o estado (UF).';
+    }
+    $d['tomador_ibge'] = nf_digits($p['tomador_ibge'] ?? '');
+    if (strlen($d['tomador_ibge']) !== 7) {
+        $e['tomador_ibge'] = 'Falta o código IBGE da cidade (7 números). Preencher o CEP já traz esse código.';
+    }
+
+    // Serviço
+    $d['servico_id'] = (int)($p['servico_id'] ?? 0);
+    $serv = null;
+    foreach ($servicos as $s) {
+        if ((int)$s['id'] === $d['servico_id']) {
+            $serv = $s;
+            break;
+        }
+    }
+    if (!$serv) {
+        $e['servico_id'] = 'Escolha o serviço prestado.';
+        $d['servico_nome'] = '';
+        $d['servico_codigo'] = '';
+    } else {
+        $d['servico_nome'] = (string)$serv['nome'];
+        $d['servico_codigo'] = (string)$serv['codigo'];
+    }
+
+    $d['descricao'] = trim(preg_replace("/[ \t]+/", ' ', str_replace(["\r\n", "\r"], "\n", (string)($p['descricao'] ?? ''))));
+    $tam = mb_strlen($d['descricao']);
+    if ($tam < 15) {
+        $e['descricao'] = 'Descreva o serviço (mínimo 15 letras) para constar na nota.';
+    } elseif ($tam > 2000) {
+        $e['descricao'] = 'A descrição passou de 2000 letras. Resuma um pouco.';
+    }
+
+    $valor = vn_money_db($p['valor'] ?? '0');
+    $d['valor'] = round((float)$valor, 2);
+    if ($d['valor'] <= 0) {
+        $e['valor'] = 'Informe o valor do serviço (maior que zero).';
+    } elseif ($d['valor'] > 99999999.99) {
+        $e['valor'] = 'Valor alto demais. Confira.';
+    }
+
+    $d['competencia'] = trim((string)($p['competencia'] ?? ''));
+    if (!nf_data_valida($d['competencia'])) {
+        $e['competencia'] = 'Informe a data em que o serviço foi prestado.';
+    } elseif ($d['competencia'] > $hoje) {
+        $e['competencia'] = 'A data do serviço não pode ser no futuro.';
+    }
+
+    $d['local_ibge'] = nf_digits($p['local_ibge'] ?? '');
+    if (strlen($d['local_ibge']) !== 7) {
+        $e['local_ibge'] = 'Informe o código IBGE do município onde o serviço foi feito (7 números).';
+    }
+
+    $ret = (string)($p['iss_retido'] ?? '');
+    if ($ret !== '0' && $ret !== '1') {
+        $e['iss_retido'] = 'Diga se o ISS fica retido pelo cliente.';
+        $d['iss_retido'] = 0;
+    } else {
+        $d['iss_retido'] = (int)$ret;
+    }
+
+    // Cobrança
+    $d['cob_vencimento'] = trim((string)($p['cob_vencimento'] ?? ''));
+    if (!nf_data_valida($d['cob_vencimento'])) {
+        $e['cob_vencimento'] = 'Informe o vencimento da cobrança.';
+    }
+    $d['cob_forma'] = (string)($p['cob_forma'] ?? '');
+    if (!isset(NF_FORMAS[$d['cob_forma']])) {
+        $e['cob_forma'] = 'Escolha como o cliente vai pagar.';
+    }
+    $d['cob_obs'] = nf_txt($p['cob_obs'] ?? '', 500);
+
+    return ['dados' => $d, 'erros' => $e];
+}
+
+/* -------------------------------------------------------------- Focus NFe */
+/* Chama a API. Devolve ['http' => código, 'json' => array|null, 'raw' => texto, 'erro' => problema de rede/config ou '']. */
+function nf_http(string $metodo, string $caminho, ?array $corpo = null): array
+{
+    $token = nf_token();
+    if ($token === '') {
+        return ['http' => 0, 'json' => null, 'raw' => '', 'erro' => 'Falta o token da Focus NFe em Configuração.'];
+    }
+    if (!function_exists('curl_init')) {
+        return ['http' => 0, 'json' => null, 'raw' => '', 'erro' => 'O servidor não tem a extensão cURL ligada (peça à hospedagem).'];
+    }
+    $ch = curl_init(nf_base_url() . $caminho);
+    $cab = ['Accept: application/json'];
+    $op = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => strtoupper($metodo),
+        CURLOPT_USERPWD => $token . ':',
+        CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
+        CURLOPT_TIMEOUT => 40,
+        CURLOPT_CONNECTTIMEOUT => 12,
+        CURLOPT_FOLLOWLOCATION => false,
+    ];
+    if ($corpo !== null) {
+        $op[CURLOPT_POSTFIELDS] = json_encode($corpo, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $cab[] = 'Content-Type: application/json';
+    }
+    $op[CURLOPT_HTTPHEADER] = $cab;
+    curl_setopt_array($ch, $op);
+    $raw = curl_exec($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($raw === false) {
+        return ['http' => 0, 'json' => null, 'raw' => '', 'erro' => 'Não consegui falar com a Focus agora' . ($err !== '' ? ' (' . $err . ')' : '') . '.'];
+    }
+    $json = json_decode((string)$raw, true);
+    return ['http' => $http, 'json' => is_array($json) ? $json : null, 'raw' => (string)$raw, 'erro' => ''];
+}
+
+/* Texto de erro da Focus em português simples. */
+function nf_erro_texto(array $r): string
+{
+    if ($r['erro'] !== '') {
+        return $r['erro'];
+    }
+    $j = $r['json'] ?? null;
+    $partes = [];
+    if (is_array($j)) {
+        $cod = (string)($j['codigo'] ?? '');
+        $msg = trim((string)($j['mensagem'] ?? ''));
+        if ($cod === 'permissao_negada') {
+            return 'A Focus recusou o token (' . ($msg !== '' ? $msg : 'permissão negada') . '). Confira o token em Configuração.';
+        }
+        if ($msg !== '') {
+            $partes[] = $msg;
+        }
+        foreach ((array)($j['erros'] ?? []) as $x) {
+            if (is_array($x)) {
+                $t = trim((string)($x['mensagem'] ?? ''));
+                $c = trim((string)($x['correcao'] ?? ''));
+                if ($t !== '') {
+                    $partes[] = $t . ($c !== '' ? ' (' . $c . ')' : '');
+                }
+            } elseif (is_string($x) && trim($x) !== '') {
+                $partes[] = trim($x);
+            }
+        }
+        foreach ((array)($j['erros_nfse'] ?? $j['erros_autorizacao'] ?? []) as $x) {
+            if (is_array($x)) {
+                $t = trim((string)($x['mensagem'] ?? $x['descricao'] ?? ''));
+                if ($t !== '') {
+                    $partes[] = $t;
+                }
+            }
+        }
+    }
+    if (!$partes) {
+        $partes[] = 'A Focus respondeu com erro ' . (int)$r['http'] . '.';
+    }
+    return mb_substr(implode(' · ', array_unique($partes)), 0, 1500);
+}
+
+function nf_status_focus(string $s): string
+{
+    $s = strtolower(trim($s));
+    if (in_array($s, ['autorizado', 'autorizada', 'concluido', 'sucesso'], true)) {
+        return 'autorizada';
+    }
+    if (in_array($s, ['cancelado', 'cancelada'], true)) {
+        return 'cancelada';
+    }
+    if (in_array($s, ['erro_autorizacao', 'rejeitado', 'rejeitada', 'negado', 'erro'], true)) {
+        return 'erro';
+    }
+    if ($s === 'erro_cancelamento') {
+        return 'autorizada';
+    }
+    return 'processando';
+}
+
+/* Primeiro valor preenchido entre várias chaves possíveis (olha na raiz e um nível abaixo). */
+function nf_pegar(array $j, array $chaves): string
+{
+    foreach ($chaves as $c) {
+        if (isset($j[$c]) && !is_array($j[$c]) && trim((string)$j[$c]) !== '') {
+            return trim((string)$j[$c]);
+        }
+    }
+    foreach ($j as $sub) {
+        if (is_array($sub)) {
+            foreach ($chaves as $c) {
+                if (isset($sub[$c]) && !is_array($sub[$c]) && trim((string)$sub[$c]) !== '') {
+                    return trim((string)$sub[$c]);
+                }
+            }
+        }
+    }
+    return '';
+}
+
+function nf_url_abs(string $u): string
+{
+    $u = trim($u);
+    if ($u === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $u)) {
+        return $u;
+    }
+    return nf_base_url() . '/' . ltrim($u, '/');
+}
+
+/* Monta o JSON enviado à Focus (NFS-e Nacional). */
+function nf_payload(array $n): array
+{
+    $doc = (string)$n['tomador_doc'];
+    $p = [
+        'data_emissao' => date('Y-m-d\TH:i:sP'),
+        'data_competencia' => (string)$n['competencia'],
+        'codigo_municipio_emissora' => (int)nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
+        'cnpj_prestador' => NF_EMITENTE_CNPJ,
+        'inscricao_municipal_prestador' => nf_digits(nf_cfg('inscricao_municipal')),
+        'codigo_opcao_simples_nacional' => (int)nf_cfg('opcao_simples', '3'),
+        'regime_tributario_simples_nacional' => (int)nf_cfg('regime_sn', '1'),
+        'regime_especial_tributacao' => (int)nf_cfg('regime_especial', '0'),
+    ];
+    if (strlen($doc) === 14) {
+        $p['cnpj_tomador'] = $doc;
+    } else {
+        $p['cpf_tomador'] = $doc;
+    }
+    $p['razao_social_tomador'] = (string)$n['tomador_nome'];
+    $p['codigo_municipio_tomador'] = (int)$n['tomador_ibge'];
+    $p['cep_tomador'] = (string)$n['tomador_cep'];
+    $p['logradouro_tomador'] = (string)$n['tomador_logradouro'];
+    $p['numero_tomador'] = (string)$n['tomador_numero'];
+    if ((string)($n['tomador_complemento'] ?? '') !== '') {
+        $p['complemento_tomador'] = (string)$n['tomador_complemento'];
+    }
+    $p['bairro_tomador'] = (string)$n['tomador_bairro'];
+    if (nf_digits($n['tomador_telefone'] ?? '') !== '') {
+        $p['telefone_tomador'] = nf_digits($n['tomador_telefone']);
+    }
+    $p['email_tomador'] = (string)$n['tomador_email'];
+    $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
+    $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
+    $p['descricao_servico'] = (string)$n['descricao'];
+    $p['valor_servico'] = round((float)$n['valor'], 2);
+    $p['tributacao_iss'] = 1;
+    $p['tipo_retencao_iss'] = ((int)$n['iss_retido'] === 1) ? 2 : 1;
+
+    // Campos extras (Configuração > Avançado): um JSON simples {"campo": valor} que entra por cima.
+    $extra = json_decode(nf_cfg('payload_extra'), true);
+    if (is_array($extra)) {
+        foreach ($extra as $k => $v) {
+            if (is_string($k) && preg_match('/^[a-z0-9_]{2,60}$/i', $k)) {
+                $p[$k] = $v;
+            }
+        }
+    }
+    return $p;
+}
+
+function nf_nota(int $id): ?array
+{
+    return vn_fetch_one('SELECT * FROM vn_nf_notas WHERE id = ?', [$id]);
+}
+
+/* Guarda na nota o que a Focus respondeu (status, número, links, mensagem) e acerta a cobrança junto. */
+function nf_aplicar_resposta(int $id, array $r, string $statusPadrao = 'processando'): string
+{
+    $j = $r['json'] ?? [];
+    $st = nf_status_focus((string)($j['status'] ?? ''));
+    if (!isset($j['status'])) {
+        $st = $statusPadrao;
+    }
+    $campos = ['atualizado_em' => date('Y-m-d H:i:s'), 'resposta' => mb_substr($r['raw'], 0, 60000)];
+    $num = nf_pegar($j, ['numero_nfse', 'numero']);
+    if ($num !== '') {
+        $campos['numero_nfse'] = mb_substr($num, 0, 40);
+    }
+    $cv = nf_pegar($j, ['codigo_verificacao', 'codigo_verificacao_nfse']);
+    if ($cv !== '') {
+        $campos['codigo_verificacao'] = mb_substr($cv, 0, 80);
+    }
+    $pdf = nf_url_abs(nf_pegar($j, ['url_danfse', 'caminho_danfse', 'url_pdf', 'url']));
+    if ($pdf !== '') {
+        $campos['link_pdf'] = mb_substr($pdf, 0, 600);
+    }
+    $xml = nf_url_abs(nf_pegar($j, ['caminho_xml_nota_fiscal', 'url_xml', 'caminho_xml']));
+    if ($xml !== '') {
+        $campos['link_xml'] = mb_substr($xml, 0, 600);
+    }
+    if ($st === 'erro') {
+        $campos['mensagem'] = nf_erro_texto($r['http'] >= 200 && $r['http'] < 300 ? ['erro' => '', 'json' => $j, 'http' => $r['http']] : $r);
+        if (nf_pegar($j, ['mensagem_sefaz', 'mensagem']) !== '' && $campos['mensagem'] === 'A Focus respondeu com erro ' . (int)$r['http'] . '.') {
+            $campos['mensagem'] = nf_pegar($j, ['mensagem_sefaz', 'mensagem']);
+        }
+    } elseif ($st === 'autorizada') {
+        $campos['mensagem'] = null;
+    }
+    $campos['status'] = $st;
+    if ($st === 'cancelada') {
+        $campos['cancelada_em'] = date('Y-m-d H:i:s');
+    }
+    $sets = [];
+    $vals = [];
+    foreach ($campos as $c => $v) {
+        $sets[] = "`$c` = ?";
+        $vals[] = $v;
+    }
+    $vals[] = $id;
+    vn_exec('UPDATE vn_nf_notas SET ' . implode(', ', $sets) . ' WHERE id = ?', $vals);
+    nf_acertar_cobranca($id, $st);
+    return $st;
+}
+
+/* Nota com erro ou cancelada: a cobrança dela deixa de valer (some dos totais). */
+function nf_acertar_cobranca(int $notaId, string $statusNota): void
+{
+    if ($statusNota === 'erro' || $statusNota === 'cancelada') {
+        vn_exec("UPDATE vn_nf_cobrancas SET status = 'cancelada' WHERE nota_id = ? AND status = 'aberta'", [$notaId]);
+    }
+}
+
+/*
+    Cria a nota (e a cobrança dela) e manda para a Focus. Devolve ['ok' => bool, 'id' => int, 'msg' => texto].
+    A referência do formulário (form_ref) é única: apertar duas vezes não emite duas notas.
+*/
+function nf_emitir(array $d, string $usuario): array
+{
+    $pend = nf_pendencias();
+    if ($pend) {
+        return ['ok' => false, 'id' => 0, 'msg' => implode(' ', $pend)];
+    }
+    $ref = 'vn' . $d['form_ref'];
+    if (vn_fetch_one('SELECT id FROM vn_nf_notas WHERE ref = ?', [$ref])) {
+        return ['ok' => false, 'id' => 0, 'msg' => 'Esta nota já foi enviada. Veja na lista.'];
+    }
+    $agora = date('Y-m-d H:i:s');
+    vn_exec(
+        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, descricao, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+            $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_email'],
+            $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
+            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['descricao'],
+            $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
+        ]
+    );
+    $id = vn_last_id();
+    vn_exec(
+        'INSERT INTO vn_nf_cobrancas (nota_id, cliente_id, cliente_nome, telefone, valor, vencimento, forma, status, observacao, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [$id, $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_telefone'], $d['valor'], $d['cob_vencimento'], $d['cob_forma'], 'aberta', $d['cob_obs'] !== '' ? $d['cob_obs'] : null, $agora]
+    );
+
+    $nota = nf_nota($id);
+    $r = nf_http('POST', '/v2/nfsen?ref=' . rawurlencode($ref), nf_payload($nota));
+    if ($r['erro'] !== '') {
+        // Sem resposta: pode ou não ter chegado. Fica "enviando" até alguém clicar em Atualizar.
+        vn_exec('UPDATE vn_nf_notas SET mensagem = ?, atualizado_em = ? WHERE id = ?', [$r['erro'] . ' Clique em Atualizar para conferir se a nota foi criada.', $agora, $id]);
+        return ['ok' => false, 'id' => $id, 'msg' => $r['erro'] . ' A nota ficou na lista como "Enviando": use Atualizar para conferir.'];
+    }
+    if ($r['http'] >= 200 && $r['http'] < 300) {
+        $st = nf_aplicar_resposta($id, $r, 'processando');
+        if ($st === 'erro') {
+            return ['ok' => false, 'id' => $id, 'msg' => 'A nota foi recusada: ' . (nf_nota($id)['mensagem'] ?? '')];
+        }
+        return ['ok' => true, 'id' => $id, 'msg' => $st === 'autorizada' ? 'Nota emitida.' : 'Nota enviada. A prefeitura está processando, atualiza sozinho.'];
+    }
+    // Recusada na hora (campo faltando, token errado...): a nota e a cobrança ficam marcadas como erro.
+    $msg = nf_erro_texto($r);
+    vn_exec("UPDATE vn_nf_notas SET status = 'erro', mensagem = ?, resposta = ?, atualizado_em = ? WHERE id = ?", [$msg, mb_substr($r['raw'], 0, 60000), $agora, $id]);
+    nf_acertar_cobranca($id, 'erro');
+    return ['ok' => false, 'id' => $id, 'msg' => 'A Focus não aceitou a nota: ' . $msg];
+}
+
+/* Pergunta à Focus como está a nota e atualiza aqui. Devolve o status novo. */
+function nf_sincronizar(int $id): array
+{
+    $n = nf_nota($id);
+    if (!$n) {
+        return ['ok' => false, 'status' => '', 'msg' => 'Nota não encontrada.'];
+    }
+    if (in_array($n['status'], ['autorizada', 'cancelada', 'erro'], true) && $n['status'] !== 'autorizada') {
+        return ['ok' => true, 'status' => $n['status'], 'msg' => ''];
+    }
+    $r = nf_http('GET', '/v2/nfsen/' . rawurlencode((string)$n['ref']));
+    if ($r['erro'] !== '') {
+        return ['ok' => false, 'status' => $n['status'], 'msg' => $r['erro']];
+    }
+    if ($r['http'] === 404) {
+        if ($n['status'] === 'enviando') {
+            vn_exec("UPDATE vn_nf_notas SET status = 'erro', mensagem = ?, atualizado_em = ? WHERE id = ?", ['A nota não chegou à Focus. Emita de novo.', date('Y-m-d H:i:s'), $id]);
+            nf_acertar_cobranca($id, 'erro');
+            return ['ok' => true, 'status' => 'erro', 'msg' => 'A nota não chegou à Focus.'];
+        }
+        return ['ok' => false, 'status' => $n['status'], 'msg' => 'A Focus ainda não encontrou esta nota.'];
+    }
+    if ($r['http'] >= 200 && $r['http'] < 300) {
+        $st = nf_aplicar_resposta($id, $r, 'processando');
+        return ['ok' => true, 'status' => $st, 'msg' => ''];
+    }
+    return ['ok' => false, 'status' => $n['status'], 'msg' => nf_erro_texto($r)];
+}
+
+/* Cancela uma nota autorizada (motivo de 15 a 255 letras). */
+function nf_cancelar(int $id, string $motivo): array
+{
+    $n = nf_nota($id);
+    if (!$n || $n['status'] !== 'autorizada') {
+        return ['ok' => false, 'msg' => 'Só dá para cancelar nota autorizada.'];
+    }
+    $motivo = nf_txt($motivo, 255);
+    if (mb_strlen($motivo) < 15) {
+        return ['ok' => false, 'msg' => 'Explique o motivo do cancelamento (mínimo 15 letras).'];
+    }
+    $cob = vn_fetch_one("SELECT status FROM vn_nf_cobrancas WHERE nota_id = ?", [$id]);
+    if ($cob && $cob['status'] === 'paga') {
+        return ['ok' => false, 'msg' => 'A cobrança desta nota já foi marcada como paga. Desfaça o pagamento antes de cancelar a nota.'];
+    }
+    $r = nf_http('DELETE', '/v2/nfsen/' . rawurlencode((string)$n['ref']), ['justificativa' => $motivo]);
+    if ($r['erro'] !== '') {
+        return ['ok' => false, 'msg' => $r['erro']];
+    }
+    if ($r['http'] < 200 || $r['http'] >= 300) {
+        return ['ok' => false, 'msg' => 'A Focus não cancelou: ' . nf_erro_texto($r)];
+    }
+    vn_exec('UPDATE vn_nf_notas SET cancel_motivo = ? WHERE id = ?', [$motivo, $id]);
+    $j = $r['json'] ?? [];
+    $st = nf_status_focus((string)($j['status'] ?? 'cancelado'));
+    if ($st === 'cancelada' || !isset($j['status'])) {
+        vn_exec("UPDATE vn_nf_notas SET status = 'cancelada', cancelada_em = ?, atualizado_em = ?, resposta = ? WHERE id = ?", [date('Y-m-d H:i:s'), date('Y-m-d H:i:s'), mb_substr($r['raw'], 0, 60000), $id]);
+        nf_acertar_cobranca($id, 'cancelada');
+        return ['ok' => true, 'msg' => 'Nota cancelada. A cobrança dela também foi cancelada.'];
+    }
+    return ['ok' => true, 'msg' => 'Pedido de cancelamento enviado. Clique em Atualizar para ver o resultado.'];
+}
+
+/* Baixa o PDF ou o XML da nota pelo servidor (o app instalado não abre link de fora direto). */
+function nf_baixar(array $n, string $tipo): void
+{
+    $url = $tipo === 'xml' ? (string)$n['link_xml'] : (string)$n['link_pdf'];
+    if ($url === '' || !preg_match('#^https?://([^/:]+)#i', $url, $m)) {
+        http_response_code(404);
+        echo 'Arquivo ainda não disponível.';
+        exit;
+    }
+    // Só baixa de endereços da Focus, do portal nacional da NFS-e ou do endereço da API configurado:
+    // evita usar esta tela para buscar qualquer site. O token só é enviado ao endereço da própria API.
+    $host = strtolower($m[1]);
+    $hostApi = strtolower((string)parse_url(nf_base_url(), PHP_URL_HOST));
+    $dominiosOk = ['focusnfe.com.br', 'nfse.gov.br'];
+    $permitido = ($host === $hostApi);
+    foreach ($dominiosOk as $dom) {
+        if ($host === $dom || substr($host, -strlen('.' . $dom)) === '.' . $dom) {
+            $permitido = true;
+        }
+    }
+    if (!$permitido && preg_match('/^focus[a-z0-9-]*\.(s3[a-z0-9.-]*\.)?amazonaws\.com$/', $host)) {
+        $permitido = true;   // armazenamento de arquivos da Focus
+    }
+    if (!$permitido) {
+        http_response_code(403);
+        echo 'Endereço não permitido.';
+        exit;
+    }
+    $ch = curl_init($url);
+    $op = [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 40, CURLOPT_CONNECTTIMEOUT => 12, CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 3, CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS, CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS, CURLOPT_UNRESTRICTED_AUTH => false];
+    if ($host === $hostApi && nf_token() !== '') {
+        $op[CURLOPT_USERPWD] = nf_token() . ':';
+        $op[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
+    }
+    curl_setopt_array($ch, $op);
+    $corpo = curl_exec($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $ct = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+    curl_close($ch);
+    if ($corpo === false || $http < 200 || $http >= 300) {
+        http_response_code(502);
+        echo 'Não consegui baixar o arquivo agora.';
+        exit;
+    }
+    $num = preg_replace('/[^0-9A-Za-z_-]+/', '', (string)($n['numero_nfse'] ?? '')) ?: ('ref-' . (int)$n['id']);
+    $ext = $tipo === 'xml' ? 'xml' : 'pdf';
+    header('Content-Type: ' . ($tipo === 'xml' ? 'application/xml' : 'application/pdf'));
+    header('Content-Disposition: attachment; filename="nfse-' . $num . '.' . $ext . '"');
+    header('Content-Length: ' . strlen($corpo));
+    header('X-Content-Type-Options: nosniff');
+    echo $corpo;
+    exit;
+}
+
+/* ---------------------------------------------------------- outras cobranças */
+function nf_cob_estado(array $c, string $hoje): string
+{
+    if ($c['status'] === 'paga') {
+        return 'paga';
+    }
+    if ($c['status'] === 'cancelada') {
+        return 'cancelada';
+    }
+    return ($c['vencimento'] ?? '') < $hoje ? 'atrasada' : 'aberta';
+}
+
+function nf_cob_resumo(string $hoje, string $mesAtual): array
+{
+    $r = vn_fetch_one(
+        "SELECT
+            COALESCE(SUM(CASE WHEN status = 'aberta' THEN valor END), 0) AS aberto,
+            COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN valor END), 0) AS atrasado,
+            COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN 1 END), 0) AS qtd_atrasada,
+            COALESCE(SUM(CASE WHEN status = 'aberta' THEN 1 END), 0) AS qtd_aberta,
+            COALESCE(SUM(CASE WHEN status = 'paga' AND DATE_FORMAT(pago_em, '%Y-%m') = ? THEN valor END), 0) AS recebido_mes,
+            COALESCE(SUM(CASE WHEN status = 'paga' AND DATE_FORMAT(pago_em, '%Y-%m') = ? THEN 1 END), 0) AS qtd_recebida
+         FROM vn_nf_cobrancas",
+        [$hoje, $hoje, $mesAtual, $mesAtual]
+    );
+    return $r ?: ['aberto' => 0, 'atrasado' => 0, 'qtd_atrasada' => 0, 'qtd_aberta' => 0, 'recebido_mes' => 0, 'qtd_recebida' => 0];
+}
+
+/* Clientes cadastrados (com CNPJ e endereço quando houver) para preencher a nota. Colunas variam: usa só as que existem. */
+function nf_clientes(): array
+{
+    if (!vn_table_exists('clientes')) {
+        return [];
+    }
+    $idCol = vn_first_col('clientes', ['id', 'cliente_id', 'id_cliente']);
+    if (!$idCol) {
+        return [];
+    }
+    $nomeCol = vn_first_col('clientes', ['nome', 'nome_cliente', 'razao_social', 'razao_cliente', 'fantasia', 'fantasia_cliente', 'cliente']);
+    $docCol = vn_first_col('clientes', ['cnpj', 'cnpj_cliente', 'documento', 'cpf_cnpj']);
+    $mailCol = vn_first_col('clientes', ['email', 'email_cliente', 'cliente_email']);
+    $telCol = vn_first_col('clientes', ['telefone', 'telefone_cliente', 'celular', 'celular_cliente', 'fone']);
+    $sel = ["`$idCol` AS id", ($nomeCol ? "`$nomeCol`" : "CONCAT('Cliente #', `$idCol`)") . ' AS nome', ($docCol ? "`$docCol`" : "''") . ' AS doc', ($mailCol ? "`$mailCol`" : "''") . ' AS email', ($telCol ? "`$telCol`" : "''") . ' AS tel'];
+    $rows = vn_fetch_all('SELECT ' . implode(', ', $sel) . ' FROM clientes ORDER BY nome ASC LIMIT 1500');
+
+    $end = [];
+    if (vn_table_exists('enderecos_clientes')) {
+        $t = 'enderecos_clientes';
+        $cc = vn_first_col($t, ['cliente_id', 'id_cliente']);
+        if ($cc) {
+            // Os nomes das colunas variam de uma instalação para outra (mesma lista usada em clientes-admin.php).
+            $mapa = [
+                'logradouro'  => ['logradouro', 'logradouro_cliente', 'endereco', 'endereco_cliente', 'rua', 'rua_cliente'],
+                'numero'      => ['numero', 'numero_cliente'],
+                'complemento' => ['complemento', 'complemento_cliente'],
+                'bairro'      => ['bairro', 'bairro_cliente'],
+                'cidade'      => ['cidade', 'cidade_cliente'],
+                'uf'          => ['uf', 'uf_cliente', 'estado'],
+                'cep'         => ['cep', 'cep_cliente'],
+            ];
+            $sel = ["`$cc` AS cid"];
+            foreach ($mapa as $campo => $nomes) {
+                $col = vn_first_col($t, $nomes);
+                $sel[] = ($col ? "`$col`" : "''") . ' AS ' . $campo;
+            }
+            $ordem = vn_column_exists($t, 'principal') ? "`principal` DESC, " : '';
+            $ordem .= vn_column_exists($t, 'id') ? "`id` ASC" : "`$cc` ASC";
+            foreach (vn_fetch_all('SELECT ' . implode(', ', $sel) . " FROM `$t` ORDER BY $ordem LIMIT 4000") as $e) {
+                if (!isset($end[(int)$e['cid']]) && trim((string)$e['logradouro']) !== '') {
+                    $end[(int)$e['cid']] = $e;
+                }
+            }
+        }
+    }
+    $out = [];
+    foreach ($rows as $r) {
+        $e = $end[(int)$r['id']] ?? [];
+        $out[] = [
+            'id' => (int)$r['id'],
+            'nome' => trim((string)$r['nome']),
+            'doc' => nf_digits($r['doc']),
+            'email' => trim((string)$r['email']),
+            'tel' => trim((string)$r['tel']),
+            'cep' => nf_digits($e['cep'] ?? ''),
+            'logradouro' => trim((string)($e['logradouro'] ?? '')),
+            'numero' => trim((string)($e['numero'] ?? '')),
+            'complemento' => trim((string)($e['complemento'] ?? '')),
+            'bairro' => trim((string)($e['bairro'] ?? '')),
+            'cidade' => trim((string)($e['cidade'] ?? '')),
+            'uf' => strtoupper(trim((string)($e['uf'] ?? ''))),
+        ];
+    }
+    return $out;
+}
+
+function nf_status_rotulo(string $s): array
+{
+    switch ($s) {
+        case 'autorizada': return ['Autorizada', 'ok'];
+        case 'processando': return ['Processando', 'info'];
+        case 'enviando': return ['Enviando', 'info'];
+        case 'erro': return ['Recusada', 'bad'];
+        case 'cancelada': return ['Cancelada', 'mute'];
+    }
+    return [ucfirst($s), 'mute'];
+}

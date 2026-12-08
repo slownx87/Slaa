@@ -1,0 +1,171 @@
+/* =========================================================================
+   VN System — Notas Fiscais (notas-fiscais.php) · v1
+   Usa o visual da Central de Cobranças (vn-cobrancas.css: .cb-*) e só os tokens do vn-ui.css (claro/escuro).
+   Aqui ficam as peças próprias: abas, formulário em cartões numerados, resumo lateral, avisos de campo e status.
+   ========================================================================= */
+
+.nf [hidden]{display:none!important}
+
+/* ------------------------------------------------------------ cabeçalho / ambiente */
+.nf-amb{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border-radius:999px;font-size:.8rem;font-weight:800;border:1px solid transparent;white-space:nowrap}
+.nf-amb .material-symbols-outlined{font-size:1.1rem}
+.nf-amb-homologacao{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn-text)}
+.nf-amb-producao{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok-text)}
+.nf-banner{align-items:center}
+.nf-banner .material-symbols-outlined{flex:none}
+
+.nf-abas a .material-symbols-outlined{font-size:1.15rem}
+
+.nf-pend{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:var(--radius-lg);background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn-text)}
+.nf-pend>.material-symbols-outlined{font-size:1.6rem;flex:none}
+.nf-pend>div{flex:1 1 240px;min-width:0}
+.nf-pend strong{display:block;font-size:.95rem}
+.nf-pend ul{margin:6px 0 0;padding-left:18px;font-size:.86rem;font-weight:600;line-height:1.5}
+.nf-pend .cb-btn{flex:none}
+
+.nf-nota-sep{display:flex;gap:8px;align-items:flex-start;margin:0;color:var(--text-soft);font-size:.86rem;font-weight:600;line-height:1.5}
+.nf-nota-sep .material-symbols-outlined{font-size:1.2rem;color:var(--primary-fg);flex:none}
+
+/* ------------------------------------------------------------ barra de filtro e busca */
+.nf-barra{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.nf-barra .cb-seg{flex:1 1 auto;min-width:0}
+.nf-busca{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius);padding:0 12px;flex:0 1 320px;min-width:200px}
+.nf-busca:focus-within{border-color:var(--primary);box-shadow:var(--ring)}
+.nf-busca .material-symbols-outlined{font-size:1.2rem;color:var(--muted)}
+.nf-busca input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:16px;min-height:42px}
+
+/* ------------------------------------------------------------ lista */
+.nf-nota.is-erro{border-left:4px solid var(--danger)}
+.nf-nota.is-erro .cb-ico{background:var(--danger-bg);color:var(--danger-text)}
+.nf-nota.is-autorizada .cb-ico{background:var(--ok-bg);color:var(--ok-text)}
+.nf-nota.is-processando .cb-ico,.nf-nota.is-enviando .cb-ico{background:var(--info-bg);color:var(--info-text)}
+.nf-nota.is-cancelada{opacity:.72}
+.nf-nota.is-cancelada .cb-ico{background:var(--surface-3);color:var(--muted)}
+.nf-nota.is-processando,.nf-nota.is-enviando{border-left:4px solid var(--primary)}
+.nf-cob.is-aberta .cb-ico{background:var(--info-bg);color:var(--info-text)}
+
+.nf-st{display:inline-flex;align-items:center;margin-left:8px;padding:2px 10px;border-radius:999px;font-size:.72rem;font-weight:800;letter-spacing:.02em;vertical-align:1px;border:1px solid transparent}
+.nf-st-ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok-text)}
+.nf-st-info{background:var(--info-bg);border-color:var(--info-line);color:var(--info-text)}
+.nf-st-bad{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger-text)}
+.nf-st-mute{background:var(--surface-3);border-color:var(--line);color:var(--muted)}
+.nf-teste{display:inline-block;margin-left:6px;padding:2px 7px;border-radius:6px;font-size:.66rem;font-weight:800;letter-spacing:.06em;background:var(--warn-bg);color:var(--warn-text);border:1px solid var(--warn-line);vertical-align:1px}
+.nf-msg{margin-top:6px;font-size:.82rem;font-weight:600;line-height:1.45}
+.nf-msg.err{color:var(--danger-text)}
+.nf-msg.info{color:var(--info-text)}
+.nf-pag{display:flex;gap:12px;align-items:center;justify-content:center;color:var(--muted);font-size:.85rem;font-weight:700}
+
+/* ------------------------------------------------------------ janelas */
+.nf-dl{margin:0;display:grid;gap:0}
+.nf-dl>div{display:grid;grid-template-columns:minmax(120px,32%) minmax(0,1fr);gap:4px 14px;padding:10px 0;border-bottom:1px solid var(--line)}
+.nf-dl>div:last-child{border-bottom:0}
+.nf-dl dt{font-size:.78rem;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+.nf-dl dd{margin:0;font-weight:600;color:var(--text);overflow-wrap:anywhere;line-height:1.45}
+
+/* ------------------------------------------------------------ formulário em cartões */
+.nf-form{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}
+.nf-main{display:flex;flex-direction:column;gap:16px;min-width:0}
+.nf-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);padding:18px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:16px;min-width:0}
+.nf-card-h{display:flex;gap:14px;align-items:flex-start}
+.nf-card-h h2{margin:0;font-size:1.08rem;font-weight:800;letter-spacing:-.01em;color:var(--text)}
+.nf-card-h p{margin:3px 0 0;color:var(--text-soft);font-size:.86rem;font-weight:600;line-height:1.5}
+.nf-num{flex:none;width:34px;height:34px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--primary);color:#fff;font-weight:800;font-size:.95rem;box-shadow:0 2px 8px rgba(37,99,235,.35)}
+.nf-num .material-symbols-outlined{font-size:1.2rem}
+.nf-sub{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px;padding-top:14px;border-top:1px dashed var(--line-strong);font-size:.82rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--text-soft)}
+.nf-sub span{text-transform:none;letter-spacing:0;font-weight:600;color:var(--muted)}
+.nf-card-f{display:flex;gap:8px;justify-content:flex-end;padding-top:4px}
+
+/* endereço: CEP e número na mesma linha; cidade, UF e IBGE juntos */
+.nf-end{grid-template-columns:repeat(6,minmax(0,1fr))}
+.nf-end>.cb-f{grid-column:span 3}
+.nf-end>.cb-f.full{grid-column:1/-1}
+.nf-end>.cb-f.nf-uf{grid-column:span 1}
+@media(max-width:700px){
+  .nf-end{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .nf-end>.cb-f{grid-column:span 1}
+  .nf-end>.cb-f.nf-uf{grid-column:span 1}
+}
+
+/* campos obrigatórios: erro aparece embaixo do campo, em vermelho */
+.nf .cb-f.is-erro input,.nf .cb-f.is-erro select,.nf .cb-f.is-erro textarea{border-color:var(--danger);background:var(--danger-bg)}
+.nf .cb-f.is-erro>label,.nf .cb-f.is-erro>.lbl{color:var(--danger-text)}
+.nf .cb-f.is-ok input,.nf .cb-f.is-ok select,.nf .cb-f.is-ok textarea{border-color:var(--ok-line)}
+.nf .cb-f small.nf-erro{color:var(--danger-text);font-weight:700;display:flex;gap:4px;align-items:flex-start;line-height:1.35}
+.nf .cb-f small.nf-erro::before{content:"!";flex:none;width:15px;height:15px;border-radius:50%;background:var(--danger);color:#fff;font-size:.68rem;font-weight:800;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}
+.nf .cb-f small.nf-erro a{color:inherit;text-decoration:underline}
+.nf .cb-f small.nf-dica{color:var(--muted)}
+.nf .cb-f small.nf-dica.ok{color:var(--ok-text)}
+.nf .cb-f small.nf-dica.bad{color:var(--danger-text)}
+.nf .cb-f>label small{font-weight:600;color:var(--muted)}
+
+/* opções (Sim/Não, ambiente) */
+.nf-radios{border:0;margin:0;padding:0;min-width:0}
+.nf-radios legend{padding:0;margin-bottom:6px}
+.nf-radio{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line-strong);border-radius:var(--radius);padding:12px;background:var(--surface);cursor:pointer;margin-bottom:8px;font-weight:700;color:var(--text);min-height:48px}
+.nf-radio:hover{border-color:var(--primary)}
+.nf-radio:has(input:checked){border-color:var(--primary);background:var(--primary-softer);box-shadow:var(--ring)}
+.nf .cb-f .nf-radio input{width:20px;min-height:20px;height:20px;margin:1px 0 0;flex:none;accent-color:var(--primary);padding:0;box-shadow:none}
+.nf-radio small{display:block;margin-top:2px;font-size:.78rem;font-weight:600;color:var(--muted)}
+.nf-radios.is-erro .nf-radio{border-color:var(--danger)}
+
+/* resumo lateral */
+.nf-side{position:sticky;top:84px}
+.nf-resumo{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);padding:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:14px}
+.nf-resumo h3{margin:0;font-size:.82rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--text-soft)}
+.nf-resumo dl{margin:0;display:grid;gap:10px}
+.nf-resumo dl>div{display:grid;gap:2px}
+.nf-resumo dt{font-size:.74rem;font-weight:700;color:var(--muted)}
+.nf-resumo dd{margin:0;font-weight:700;color:var(--text);overflow-wrap:anywhere;line-height:1.35}
+.nf-resumo dl>div.total{padding-top:12px;border-top:1px dashed var(--line-strong)}
+.nf-resumo dl>div.total dd{font-size:1.6rem;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--primary-ink)}
+html[data-theme="dark"] .nf-resumo dl>div.total dd{color:var(--text)}
+.nf-faltam{font-size:.84rem;font-weight:700;border-radius:var(--radius);padding:10px 12px;background:var(--surface-2);color:var(--text-soft);line-height:1.45}
+.nf-faltam.pronto{background:var(--ok-bg);color:var(--ok-text)}
+.nf-faltam.falta{background:var(--warn-bg);color:var(--warn-text)}
+.nf-faltam ul{margin:6px 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}
+.nf-faltam li button{border:1px solid var(--warn-line);background:var(--surface);color:var(--warn-text);border-radius:999px;font:inherit;font-size:.74rem;font-weight:800;padding:3px 10px;cursor:pointer}
+.nf-faltam li button:hover{border-color:var(--warn-text)}
+.nf-emitir{width:100%;min-height:50px;font-size:1rem}
+.nf-aviso{margin:0;font-size:.78rem;font-weight:600;color:var(--muted);line-height:1.45}
+.nf-bottom{display:none}
+
+@media(max-width:900px){
+  .nf-form{grid-template-columns:minmax(0,1fr)}
+  .nf-side{position:static}
+  .nf-bottom{display:block;position:sticky;bottom:calc(74px + env(safe-area-inset-bottom,0px));z-index:5;margin-top:-4px}
+  .nf-bottom-in{display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--radius-lg);padding:8px 8px 8px 14px;box-shadow:var(--shadow)}
+  .nf-bottom-txt{font-size:.8rem;font-weight:800;color:var(--text-soft);line-height:1.3;min-width:0}
+  .nf-bottom-txt.falta{color:var(--warn-text)}
+  .nf-bottom-txt.pronto{color:var(--ok-text)}
+  .nf-bottom .cb-btn{min-height:46px;flex:none}
+  .nf-emitir{display:none}
+  .nf-resumo{box-shadow:var(--shadow-sm)}
+}
+@media(max-width:700px){
+  .nf-card{padding:14px;gap:14px}
+  .nf-dl>div{grid-template-columns:1fr}
+  .nf-barra .nf-busca{flex:1 1 100%}
+}
+
+/* ------------------------------------------------------------ configuração */
+.nf-config{display:flex;flex-direction:column;gap:16px;max-width:860px}
+.nf-tok{display:flex;gap:8px;align-items:stretch}
+.nf-tok input{flex:1}
+.nf-tok .cb-btn{min-height:46px}
+.nf-chk{display:flex;gap:8px;align-items:center;font-size:.82rem;font-weight:700;color:var(--text-soft);margin-top:4px;cursor:pointer}
+.nf .cb-f .nf-chk input{width:18px;min-height:18px;height:18px;accent-color:var(--danger)}
+.nf-avancado{border:1px dashed var(--line-strong);border-radius:var(--radius);padding:2px 12px 12px;background:var(--surface-2)}
+.nf-avancado>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:800;font-size:.86rem;color:var(--text-soft)}
+.nf-avancado .cb-form{margin-top:6px}
+.nf-servs{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.nf-servs li{display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px;background:var(--surface-2)}
+.nf-servs li strong{display:block;color:var(--text)}
+.nf-servs li small{color:var(--muted);font-weight:700}
+.nf-servs form{margin:0}
+.nf-vazio{margin:0;color:var(--muted);font-weight:600}
+.nf-serv-novo{padding-top:4px}
+
+@media print{.nf-side,.nf-bottom{display:none}}
+
+.nf-link-orig{margin:12px 0 0;font-size:.8rem;font-weight:600;color:var(--muted)}
+.nf-link-orig a{color:var(--primary-fg);font-weight:700}
