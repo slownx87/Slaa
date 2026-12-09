@@ -162,6 +162,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $mun = nf_digits($_POST['municipio_ibge'] ?? '');
             if (strlen($mun) !== 7) { throw new RuntimeException('O código IBGE do município da VN System tem 7 números (Santo André = 3547809).'); }
             $op = (string)($_POST['opcao_simples'] ?? '3');
+            $pctSN = str_replace(',', '.', trim((string)($_POST['percentual_tributos_sn'] ?? '')));
+            if ($pctSN === '') {
+                $pctSN = '6';
+            } elseif (!is_numeric($pctSN) || (float)$pctSN < 0 || (float)$pctSN > 100) {
+                throw new RuntimeException('O percentual aproximado de tributos do Simples Nacional tem que ser um número de 0 a 100.');
+            }
             $rg = (string)($_POST['regime_sn'] ?? '1');
             $re = (string)($_POST['regime_especial'] ?? '0');
             $extra = trim((string)($_POST['payload_extra'] ?? ''));
@@ -174,6 +180,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             nf_cfg_set('inscricao_municipal', $im);
             nf_cfg_set('municipio_ibge', $mun);
             nf_cfg_set('opcao_simples', in_array($op, ['1', '2', '3'], true) ? $op : '3');
+            nf_cfg_set('percentual_tributos_sn', (string)round((float)$pctSN, 2));
             nf_cfg_set('regime_sn', in_array($rg, ['1', '2', '3'], true) ? $rg : '1');
             nf_cfg_set('regime_especial', in_array($re, ['0', '1', '2', '3', '4', '5', '6', '9'], true) ? $re : '0');
             nf_cfg_set('payload_extra', $extra);
@@ -723,6 +730,7 @@ if ($aba === 'config'):
         <details class="nf-avancado"><summary>Avançado (o contador confirma; o padrão já serve para ME no Simples)</summary>
             <div class="cb-form">
                 <div class="cb-f"><label for="nfOp">Opção pelo Simples Nacional</label><select id="nfOp" name="opcao_simples"><option value="3"<?php echo $opS === '3' ? ' selected' : ''; ?>>3 — Microempresa / Pequeno porte (ME/EPP)</option><option value="2"<?php echo $opS === '2' ? ' selected' : ''; ?>>2 — MEI</option><option value="1"<?php echo $opS === '1' ? ' selected' : ''; ?>>1 — Não optante</option></select></div>
+                <div class="cb-f"><label for="nfPctSN">Percentual aproximado de tributos <small>(Simples Nacional, %)</small></label><input id="nfPctSN" name="percentual_tributos_sn" value="<?php echo vn_h($cfg['percentual_tributos_sn'] ?? '6'); ?>" inputmode="decimal" maxlength="6" placeholder="6"><small>Só vale para ME/EPP e MEI (a Focus exige esse número em vez do "não informar"). O contador confirma a alíquota certa pela faixa de receita.</small></div>
                 <div class="cb-f"><label for="nfRg">Regime de apuração dos tributos</label><select id="nfRg" name="regime_sn"><option value="1"<?php echo $rgS === '1' ? ' selected' : ''; ?>>1 — Federais e ISS pelo Simples Nacional</option><option value="2"<?php echo $rgS === '2' ? ' selected' : ''; ?>>2 — Federais pelo Simples; ISS pela NFS-e</option><option value="3"<?php echo $rgS === '3' ? ' selected' : ''; ?>>3 — Federais e ISS pela NFS-e</option></select></div>
                 <div class="cb-f"><label for="nfRe">Regime especial de tributação</label><select id="nfRe" name="regime_especial"><?php foreach (['0' => '0 — Nenhum', '1' => '1 — Ato cooperado', '2' => '2 — Estimativa', '3' => '3 — Microempresa municipal', '4' => '4 — Notário ou registrador', '5' => '5 — Profissional autônomo', '6' => '6 — Sociedade de profissionais', '9' => '9 — Outros'] as $k => $rot): ?><option value="<?php echo $k; ?>"<?php echo $reS === (string)$k ? ' selected' : ''; ?>><?php echo vn_h($rot); ?></option><?php endforeach; ?></select></div>
                 <div class="cb-f full"><label for="nfExtra">Campos extras enviados em toda nota <small>(só se a Focus ou a prefeitura pedir)</small></label><textarea id="nfExtra" name="payload_extra" rows="3" spellcheck="false" placeholder='{"campo": "valor"}'><?php echo vn_h($cfg['payload_extra'] ?? ''); ?></textarea><small>JSON simples. Entra por cima dos campos normais. Deixe vazio se não souber.</small></div>

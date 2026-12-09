@@ -675,9 +675,16 @@ function nf_payload(array $n): array
     // Reforma tributária (NT 009): o leiaute nacional passou a exigir o indicador do destinatário (indDest).
     // 0 = o tomador da nota é também quem recebe o serviço. Sem isso a Focus recusa o XML ("expected is indDest").
     $p['indicador_destinatario'] = 0;
-    // O grupo de tributos da DPS exige informar os totais de tributos: 0 = não informar o valor aproximado (opcional por lei).
-    // Se o contador quiser informar o percentual do Simples, use Configuração > Avançado: {"indicador_total_tributacao": null, "percentual_total_tributos_simples_nacional": 6.0}
-    $p['indicador_total_tributacao'] = 0;
+    // O grupo de tributos da DPS exige informar os totais de tributos. Para quem NÃO é optante pelo Simples Nacional,
+    // dá para usar o indicador "não informar" (0). Mas para ME/EPP e MEI (optantes), a Focus recusa esse indicador:
+    // "Para ME/EPP o indicador de informação de valor total de tributos não pode ser informado." Nesse caso tem que
+    // mandar o percentual aproximado dos tributos do Simples Nacional (o contador confirma o número certo).
+    if ((string)nf_cfg('opcao_simples', '3') === '1') {
+        $p['indicador_total_tributacao'] = 0;
+    } else {
+        $pctSN = (float)str_replace(',', '.', (string)nf_cfg('percentual_tributos_sn', '6'));
+        $p['percentual_total_tributos_simples_nacional'] = round($pctSN > 0 ? $pctSN : 6.0, 2);
+    }
     $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
     $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
     $p['descricao_servico'] = (string)$n['descricao'];
