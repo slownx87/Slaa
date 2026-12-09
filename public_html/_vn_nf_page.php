@@ -717,7 +717,7 @@ if ($aba === 'config'):
 
         <div class="nf-sub">Dados da VN System <span>CNPJ 58.181.863/0001-92 · Simples Nacional</span></div>
         <div class="cb-form">
-            <div class="cb-f"><label for="nfIm">Inscrição Municipal * <small>(Santo André)</small></label><input id="nfIm" name="inscricao_municipal" value="<?php echo vn_h($cfg['inscricao_municipal'] ?? ''); ?>" inputmode="numeric" maxlength="20" placeholder="Número da prefeitura"><small>Pergunte ao contador. Sem ela a nota não é emitida.</small></div>
+            <div class="cb-f"><label for="nfIm">Inscrição Municipal <small>(Santo André, opcional)</small></label><input id="nfIm" name="inscricao_municipal" value="<?php echo vn_h($cfg['inscricao_municipal'] ?? ''); ?>" inputmode="numeric" maxlength="20" placeholder="Número da prefeitura (deixe em branco se não tiver)"><small>Deixe em branco: Santo André recusa a nota se a IM for enviada sem estar cadastrada com informações complementares no CNC da NFS-e nacional. Só preencha se o contador confirmar que precisa.</small></div>
             <div class="cb-f"><label for="nfMun">Município da VN System (IBGE) *</label><input id="nfMun" name="municipio_ibge" value="<?php echo vn_h(nf_cfg('municipio_ibge', NF_EMITENTE_IBGE)); ?>" inputmode="numeric" maxlength="7" required><small>Santo André/SP = 3547809.</small></div>
         </div>
         <details class="nf-avancado"><summary>Avançado (o contador confirma; o padrão já serve para ME no Simples)</summary>

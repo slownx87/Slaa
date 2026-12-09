@@ -268,9 +268,6 @@ function nf_pendencias(): array
     if (nf_token() === '') {
         $p[] = 'Falta o token da Focus NFe do ambiente ' . (nf_ambiente() === 'producao' ? 'de produção' : 'de teste') . '.';
     }
-    if (strlen(nf_digits(nf_cfg('inscricao_municipal'))) < 1) {
-        $p[] = 'Falta a Inscrição Municipal da VN System em Santo André.';
-    }
     if (!nf_servicos()) {
         $p[] = 'Cadastre ao menos um serviço (nome e código de tributação nacional, que o contador informa).';
     } elseif (nf_ambiente() === 'producao' && nf_cfg('servicos_conferidos') === '0') {
@@ -646,11 +643,17 @@ function nf_payload(array $n): array
         'data_competencia' => (string)$n['competencia'],
         'codigo_municipio_emissora' => (int)nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
         'cnpj_prestador' => NF_EMITENTE_CNPJ,
-        'inscricao_municipal_prestador' => nf_digits(nf_cfg('inscricao_municipal')),
         'codigo_opcao_simples_nacional' => (int)nf_cfg('opcao_simples', '3'),
         'regime_tributario_simples_nacional' => (int)nf_cfg('regime_sn', '1'),
         'regime_especial_tributacao' => (int)nf_cfg('regime_especial', '0'),
     ];
+    // Só manda a Inscrição Municipal do prestador se alguém preencheu em Configuração.
+    // Santo André recusa a nota se vier IM sem ter "informações complementares" cadastradas
+    // no CNC da NFS-e nacional para a empresa: "IM do prestador não deve ser informado...".
+    $imPrest = nf_digits(nf_cfg('inscricao_municipal'));
+    if ($imPrest !== '') {
+        $p['inscricao_municipal_prestador'] = $imPrest;
+    }
     if (strlen($doc) === 14) {
         $p['cnpj_tomador'] = $doc;
     } else {
