@@ -677,13 +677,15 @@ function nf_payload(array $n): array
     $p['indicador_destinatario'] = 0;
     // O grupo de tributos da DPS exige informar os totais de tributos. Para quem NÃO é optante pelo Simples Nacional,
     // dá para usar o indicador "não informar" (0). Mas para ME/EPP e MEI (optantes), a Focus recusa esse indicador:
-    // "Para ME/EPP o indicador de informação de valor total de tributos não pode ser informado." Nesse caso tem que
-    // mandar o percentual aproximado dos tributos do Simples Nacional (o contador confirma o número certo).
+    // "Para ME/EPP o indicador de informação de valor total de tributos não pode ser informado." Nesse caso manda os
+    // percentuais zerados (Federais/Estaduais/Municipais), igual a uma NFS-e real já emitida pela VN System em
+    // produção por outro emissor (nº 86, mesmo CNPJ): lá aparece "Federais: 0,00%; Estaduais: 0,00%; Municipais: 0,00%".
     if ((string)nf_cfg('opcao_simples', '3') === '1') {
         $p['indicador_total_tributacao'] = 0;
     } else {
-        $pctSN = (float)str_replace(',', '.', (string)nf_cfg('percentual_tributos_sn', '6'));
-        $p['percentual_total_tributos_simples_nacional'] = round($pctSN > 0 ? $pctSN : 6.0, 2);
+        $p['percentual_total_tributos_federais'] = 0;
+        $p['percentual_total_tributos_estaduais'] = 0;
+        $p['percentual_total_tributos_municipais'] = 0;
     }
     $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
     $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
