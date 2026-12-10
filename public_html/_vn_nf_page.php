@@ -563,7 +563,7 @@ if ($aba === 'nova'):
                 <fieldset class="cb-f nf-radios<?php echo $cl('iss_retido'); ?>" data-campo="iss_retido" data-rotulo="ISS retido"><legend class="lbl">O ISS fica retido pelo cliente? *</legend>
                     <label class="nf-radio"><input type="radio" name="iss_retido" value="0"<?php echo (string)($v['iss_retido'] ?? '') === '0' ? ' checked' : ''; ?>><span>Não <small>(o mais comum: a VN paga o imposto no Simples)</small></span></label>
                     <label class="nf-radio"><input type="radio" name="iss_retido" value="1"<?php echo (string)($v['iss_retido'] ?? '') === '1' ? ' checked' : ''; ?>><span>Sim <small>(o cliente desconta e paga o ISS)</small></span></label>
-                    <small class="nf-dica">Dica da contadora: nota de <strong>Monitoramento (11.02.01)</strong> costuma ter <strong>2% retido pelo cliente</strong> &mdash; confira antes de emitir.</small>
+                    <small class="nf-dica">Dica da contadora: o ISS normalmente é recolhido pelo Simples (DAS) &mdash; mas quando o serviço é feito <strong>fora de Santo André</strong>, costuma ter <strong>2% retido pelo cliente</strong>. Confira antes de emitir.</small>
                     <?php echo $err('iss_retido'); ?></fieldset>
             </div>
         </section>
