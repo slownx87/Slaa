@@ -584,6 +584,114 @@ function nf_erro_texto(array $r): string
     return mb_substr(implode(' · ', array_unique($partes)), 0, 1500);
 }
 
+/* ------------------------------------------------ API de Empresas (conta na Focus, não a nota em si) */
+/* Dá pra consultar/trocar coisas do cadastro da empresa na Focus (ex.: série do RPS da NFSe Nacional), pra
+   evitar que a numeração colida com outro sistema que a VN já usa. Essa API é sempre no servidor de PRODUÇÃO
+   da Focus e usa o token de PRODUÇÃO, mesmo que o app esteja configurado em ambiente de homologação — é a
+   própria Focus quem decide assim (não tem servidor de empresas separado por ambiente). */
+function nf_empresa_http(string $metodo, string $caminho, ?array $corpo = null): array
+{
+    $token = trim(nf_cfg('token_producao'));
+    if ($token === '') {
+        return ['http' => 0, 'json' => null, 'erro' => 'Falta o token de PRODUÇÃO da Focus em Configuração (precisa dele mesmo só pra consultar/ajustar a numeração).'];
+    }
+    if (!function_exists('curl_init')) {
+        return ['http' => 0, 'json' => null, 'erro' => 'O servidor não tem a extensão cURL ligada (peça à hospedagem).'];
+    }
+    $ch = curl_init('https://api.focusnfe.com.br/v2' . $caminho);
+    $cab = ['Accept: application/json'];
+    $op = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => strtoupper($metodo),
+        CURLOPT_USERPWD => $token . ':',
+        CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
+        CURLOPT_TIMEOUT => 40,
+        CURLOPT_CONNECTTIMEOUT => 12,
+        CURLOPT_FOLLOWLOCATION => false,
+    ];
+    if ($corpo !== null) {
+        $op[CURLOPT_POSTFIELDS] = json_encode($corpo, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $cab[] = 'Content-Type: application/json';
+    }
+    $op[CURLOPT_HTTPHEADER] = $cab;
+    curl_setopt_array($ch, $op);
+    $raw = curl_exec($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    if ($raw === false) {
+        return ['http' => 0, 'json' => null, 'erro' => 'Não consegui falar com a Focus agora' . ($err !== '' ? ' (' . $err . ')' : '') . '.'];
+    }
+    $json = json_decode((string)$raw, true);
+    return ['http' => $http, 'json' => $json, 'erro' => ''];
+}
+
+/* Acha o cadastro da VN na Focus pelo CNPJ (a API de Empresas identifica pelo "id" interno dela, não pelo CNPJ). */
+function nf_empresa_achar(): array
+{
+    $r = nf_empresa_http('GET', '/empresas?cnpj=' . NF_EMITENTE_CNPJ);
+    if ($r['erro'] !== '') {
+        return ['ok' => false, 'msg' => $r['erro']];
+    }
+    if ($r['http'] === 401) {
+        return ['ok' => false, 'msg' => 'A Focus recusou o token de produção (não autorizado). Confira o token em Configuração.'];
+    }
+    if ($r['http'] !== 200 || !is_array($r['json'])) {
+        return ['ok' => false, 'msg' => 'A Focus respondeu algo inesperado (HTTP ' . (int)$r['http'] . ').'];
+    }
+    foreach ($r['json'] as $emp) {
+        if (is_array($emp) && nf_digits((string)($emp['cnpj'] ?? '')) === NF_EMITENTE_CNPJ) {
+            return ['ok' => true, 'empresa' => $emp];
+        }
+    }
+    return ['ok' => false, 'msg' => 'Não encontrei a VN System (CNPJ ' . NF_EMITENTE_CNPJ . ') cadastrada nessa conta da Focus.'];
+}
+
+/* Só consulta a série/próximo número atuais (não muda nada). */
+function nf_empresa_consultar_serie(): array
+{
+    $e = nf_empresa_achar();
+    if (!$e['ok']) {
+        return $e;
+    }
+    $emp = $e['empresa'];
+    return [
+        'ok' => true,
+        'id' => (int)($emp['id'] ?? 0),
+        'serie_producao' => $emp['serie_nfsen_producao'] ?? '',
+        'proximo_producao' => $emp['proximo_numero_nfsen_producao'] ?? '',
+        'serie_homologacao' => $emp['serie_nfsen_homologacao'] ?? '',
+        'proximo_homologacao' => $emp['proximo_numero_nfsen_homologacao'] ?? '',
+    ];
+}
+
+/* Troca a série do RPS da NFSe Nacional em PRODUÇÃO, pra não colidir com outro sistema que a VN já usa pra emitir
+   (ex.: trocar de "1" pra "2"). Só mexe em produção: homologação é só teste, não tem risco de colisão de verdade. */
+function nf_empresa_definir_serie(string $serieNova): array
+{
+    $serieNova = trim($serieNova);
+    if ($serieNova === '' || !ctype_digit($serieNova) || strlen($serieNova) > 5) {
+        return ['ok' => false, 'msg' => 'A série tem que ser um número (ex.: 2).'];
+    }
+    $e = nf_empresa_achar();
+    if (!$e['ok']) {
+        return $e;
+    }
+    $id = (int)($e['empresa']['id'] ?? 0);
+    if ($id <= 0) {
+        return ['ok' => false, 'msg' => 'A Focus não devolveu o identificador da empresa.'];
+    }
+    $r = nf_empresa_http('PUT', '/empresas/' . $id, ['serie_nfsen_producao' => $serieNova]);
+    if ($r['erro'] !== '') {
+        return ['ok' => false, 'msg' => $r['erro']];
+    }
+    if ($r['http'] >= 200 && $r['http'] < 300) {
+        return ['ok' => true, 'msg' => 'Série da NFSe Nacional em produção trocada para ' . $serieNova . '. Isso não muda nada em homologação nem afeta as notas já emitidas.'];
+    }
+    $msg = is_array($r['json']) ? trim((string)($r['json']['mensagem'] ?? '')) : '';
+    return ['ok' => false, 'msg' => 'A Focus recusou (HTTP ' . (int)$r['http'] . ')' . ($msg !== '' ? ': ' . $msg : '.')];
+}
+
 function nf_status_focus(string $s): string
 {
     $s = strtolower(trim($s));

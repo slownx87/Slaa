@@ -192,12 +192,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($acao === 'serv_del') {
             vn_exec('DELETE FROM vn_nf_servicos WHERE id = ?', [(int)($_POST['serv_id'] ?? 0)]);
             nf_responder(true, 'Serviço removido da lista (as notas já emitidas continuam como estão).', nf_url('config'));
+        } elseif ($acao === 'focus_serie_consultar') {
+            $r = nf_empresa_consultar_serie();
+            $msg = $r['ok']
+                ? ('Na Focus hoje: série ' . vn_h($r['serie_producao'] ?: '?') . ' em produção (próximo número ' . vn_h($r['proximo_producao'] ?: '?') . '); série ' . vn_h($r['serie_homologacao'] ?: '?') . ' em homologação.')
+                : $r['msg'];
+            nf_responder($r['ok'], $msg, nf_url('config'));
+        } elseif ($acao === 'focus_serie_definir') {
+            $r = nf_empresa_definir_serie((string)($_POST['serie_nova'] ?? ''));
+            nf_responder($r['ok'], $r['msg'], nf_url('config'));
         } else {
             throw new RuntimeException('Ação inválida. Recarregue a página e tente de novo.');
         }
     } catch (Throwable $e) {
         $msg = $e instanceof RuntimeException ? $e->getMessage() : vn_public_error($e, 'notas-fiscais');
-        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del', 'serv_conferir'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
+        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del', 'serv_conferir', 'focus_serie_consultar', 'focus_serie_definir'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
         nf_responder(false, $msg, $volta);
     }
 }
@@ -730,6 +739,17 @@ if ($aba === 'config'):
         </details>
         <div class="nf-card-f"><button type="submit" class="cb-btn pri"><span class="material-symbols-outlined" aria-hidden="true">check</span>Salvar configuração</button></div>
     </form>
+
+    <section class="nf-card">
+        <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">receipt_long</span></span><div><h2>Numeração da nota em produção</h2><p>A VN System já emite nota fiscal de verdade por <strong>outro sistema</strong>. Pra esse app nunca repetir um número que o outro sistema já usou, troque a série da NFSe Nacional aqui pra uma diferente (ex.: 2) antes de ligar produção. Usa o <strong>token de produção</strong> salvo acima.</p></div></header>
+        <div class="nf-card-f">
+            <form method="post" action="notas-fiscais.php?aba=config"><input type="hidden" name="acao" value="focus_serie_consultar"><button type="submit" class="cb-btn sm"><span class="material-symbols-outlined" aria-hidden="true">search</span>Consultar série atual na Focus</button></form>
+        </div>
+        <div class="cb-form">
+            <div class="cb-f"><label for="nfSerieNova">Nova série da NFSe Nacional (produção)</label><input id="nfSerieNova" form="nfSerieForm" name="serie_nova" inputmode="numeric" maxlength="5" placeholder="Ex.: 2"></div>
+        </div>
+        <form method="post" action="notas-fiscais.php?aba=config" id="nfSerieForm" class="nf-card-f" data-danger data-confirm="Trocar a série da NFSe Nacional em produção na Focus? Isso muda o cadastro da empresa lá, não só aqui no app."><input type="hidden" name="acao" value="focus_serie_definir"><button type="submit" class="cb-btn bad"><span class="material-symbols-outlined" aria-hidden="true">edit</span>Trocar série em produção</button></form>
+    </section>
 
     <section class="nf-card">
         <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">sell</span></span><div><h2>Serviços da nota</h2><p>O código de tributação nacional (6 números, ex.: 01.07.01) vem da lista de serviços e o contador diz qual usar. O nome é só para você escolher na hora de emitir.</p></div></header>
