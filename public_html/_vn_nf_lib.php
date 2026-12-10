@@ -747,7 +747,10 @@ function nf_payload(array $n): array
 {
     $doc = (string)$n['tomador_doc'];
     $p = [
-        'data_emissao' => date('Y-m-d\TH:i:sP'),
+        // -2min de folga: erro oficial E0008 (dhEmi não pode ser posterior ao processamento no
+        // Sistema Nacional) acontece quando o relógio do nosso servidor está um pouco à frente do
+        // relógio da Focus/ADN no instante exato do envio.
+        'data_emissao' => (new DateTime('now', new DateTimeZone('America/Sao_Paulo')))->modify('-2 minutes')->format('Y-m-d\TH:i:sP'),
         'data_competencia' => (string)$n['competencia'],
         'codigo_municipio_emissora' => (int)nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
         'cnpj_prestador' => NF_EMITENTE_CNPJ,
