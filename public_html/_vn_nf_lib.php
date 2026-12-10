@@ -42,6 +42,7 @@ function nf_ensure_tables(): void
         id INT AUTO_INCREMENT PRIMARY KEY,
         nome VARCHAR(120) NOT NULL,
         codigo VARCHAR(6) NOT NULL,
+        nbs VARCHAR(9) NULL,
         criado_em DATETIME NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
@@ -66,6 +67,7 @@ function nf_ensure_tables(): void
         servico_id INT NULL,
         servico_nome VARCHAR(120) NOT NULL,
         servico_codigo VARCHAR(6) NOT NULL,
+        servico_nbs VARCHAR(9) NULL,
         valor DECIMAL(12,2) NOT NULL DEFAULT 0,
         competencia DATE NOT NULL,
         local_ibge VARCHAR(7) NOT NULL,
@@ -113,7 +115,26 @@ function nf_ensure_tables(): void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
     nf_migrar_legado();
+    nf_migrar_nbs();
     nf_semear_servicos();
+}
+
+/* Servidor que já tinha as tabelas sem a coluna de Código NBS (cNBS): cria a coluna e, na primeira vez,
+   já preenche o NBS dos 2 serviços que a VN usa hoje (confirmado com a contadora Danielle em 10/12/2026):
+   14.01.01 (manutenção) = NBS 1.2001.60.00; 11.02.01 (monitoramento) = NBS 1.0106.19.00. */
+function nf_migrar_nbs(): void
+{
+    if (!vn_column_exists('vn_nf_servicos', 'nbs')) {
+        vn_exec('ALTER TABLE vn_nf_servicos ADD COLUMN nbs VARCHAR(9) NULL AFTER codigo');
+    }
+    if (!vn_column_exists('vn_nf_notas', 'servico_nbs')) {
+        vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN servico_nbs VARCHAR(9) NULL AFTER servico_codigo');
+    }
+    if (nf_cfg('nbs_preenchido_contadora') === '') {
+        vn_exec("UPDATE vn_nf_servicos SET nbs = '120016000' WHERE codigo = '140101' AND (nbs IS NULL OR nbs = '')");
+        vn_exec("UPDATE vn_nf_servicos SET nbs = '101061900' WHERE codigo = '110201' AND (nbs IS NULL OR nbs = '')");
+        nf_cfg_set('nbs_preenchido_contadora', date('Y-m-d H:i:s'));
+    }
 }
 
 /* Serviços da VN System tirados dos documentos da empresa (comprovante de CNPJ, CADESP e contrato social):
@@ -278,7 +299,7 @@ function nf_pendencias(): array
 
 function nf_servicos(): array
 {
-    return vn_fetch_all('SELECT id, nome, codigo FROM vn_nf_servicos ORDER BY nome ASC');
+    return vn_fetch_all('SELECT id, nome, codigo, nbs FROM vn_nf_servicos ORDER BY nome ASC');
 }
 
 /* -------------------------------------------------------------- validações */
@@ -447,9 +468,11 @@ function nf_validar(array $p, array $servicos): array
         $e['servico_id'] = 'Escolha o serviço prestado.';
         $d['servico_nome'] = '';
         $d['servico_codigo'] = '';
+        $d['servico_nbs'] = '';
     } else {
         $d['servico_nome'] = (string)$serv['nome'];
         $d['servico_codigo'] = (string)$serv['codigo'];
+        $d['servico_nbs'] = (string)($serv['nbs'] ?? '');
     }
 
     $d['descricao'] = trim(preg_replace("/[ \t]+/", ' ', str_replace(["\r\n", "\r"], "\n", (string)($p['descricao'] ?? ''))));
@@ -800,6 +823,11 @@ function nf_payload(array $n): array
     }
     $p['codigo_municipio_prestacao'] = (int)$n['local_ibge'];
     $p['codigo_tributacao_nacional_iss'] = (string)$n['servico_codigo'];
+    // Código NBS (cNBS): opcional pra Focus, mas a contadora confirmou que é usado nas notas reais da VN.
+    $nbs = (string)($n['servico_nbs'] ?? '');
+    if ($nbs !== '') {
+        $p['codigo_nbs'] = $nbs;
+    }
     $p['descricao_servico'] = (string)$n['descricao'];
     $p['valor_servico'] = round((float)$n['valor'], 2);
     $p['tributacao_iss'] = 1;
@@ -927,12 +955,12 @@ function nf_emitir(array $d, string $usuario): array
     }
     $agora = date('Y-m-d H:i:s');
     vn_exec(
-        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
             $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_email'],
             $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
-            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'],
+            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['servico_nbs'],
             $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
         ]
     );

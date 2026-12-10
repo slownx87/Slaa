@@ -182,9 +182,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($acao === 'serv_add') {
             $nome = nf_txt($_POST['nome'] ?? '', 120);
             $cod = nf_digits($_POST['codigo'] ?? '');
+            $nbs = nf_digits($_POST['nbs'] ?? '');
             if (mb_strlen($nome) < 3) { throw new RuntimeException('Dê um nome ao serviço (mínimo 3 letras).'); }
             if (strlen($cod) !== 6) { throw new RuntimeException('O código de tributação nacional tem 6 números (ex.: 01.07.01 → 010701). O contador informa.'); }
-            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, criado_em) VALUES (?, ?, ?)', [$nome, $cod, date('Y-m-d H:i:s')]);
+            if ($nbs !== '' && strlen($nbs) !== 9) { throw new RuntimeException('O código NBS tem 9 números (ex.: 1.2001.60.00 → 120016000). Deixe em branco se o contador não informou.'); }
+            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, nbs, criado_em) VALUES (?, ?, ?, ?)', [$nome, $cod, $nbs !== '' ? $nbs : null, date('Y-m-d H:i:s')]);
             nf_responder(true, 'Serviço cadastrado.', nf_url('config'));
         } elseif ($acao === 'serv_conferir') {
             nf_cfg_set('servicos_conferidos', '1');
@@ -559,6 +561,7 @@ if ($aba === 'nova'):
                 <fieldset class="cb-f nf-radios<?php echo $cl('iss_retido'); ?>" data-campo="iss_retido" data-rotulo="ISS retido"><legend class="lbl">O ISS fica retido pelo cliente? *</legend>
                     <label class="nf-radio"><input type="radio" name="iss_retido" value="0"<?php echo (string)($v['iss_retido'] ?? '') === '0' ? ' checked' : ''; ?>><span>Não <small>(o mais comum: a VN paga o imposto no Simples)</small></span></label>
                     <label class="nf-radio"><input type="radio" name="iss_retido" value="1"<?php echo (string)($v['iss_retido'] ?? '') === '1' ? ' checked' : ''; ?>><span>Sim <small>(o cliente desconta e paga o ISS)</small></span></label>
+                    <small class="nf-dica">Dica da contadora: nota de <strong>Monitoramento (11.02.01)</strong> costuma ter <strong>2% retido pelo cliente</strong> &mdash; confira antes de emitir.</small>
                     <?php echo $err('iss_retido'); ?></fieldset>
             </div>
         </section>
@@ -760,7 +763,7 @@ if ($aba === 'config'):
         <?php if ($servicos): ?>
             <ul class="nf-servs">
                 <?php foreach ($servicos as $s): ?>
-                    <li><span><strong><?php echo vn_h($s['nome']); ?></strong><small>Código <?php echo vn_h(substr($s['codigo'], 0, 2) . '.' . substr($s['codigo'], 2, 2) . '.' . substr($s['codigo'], 4, 2)); ?></small></span>
+                    <li><span><strong><?php echo vn_h($s['nome']); ?></strong><small>Código <?php echo vn_h(substr($s['codigo'], 0, 2) . '.' . substr($s['codigo'], 2, 2) . '.' . substr($s['codigo'], 4, 2)); ?><?php if (!empty($s['nbs'])): ?> · NBS <?php echo vn_h(substr($s['nbs'], 0, 1) . '.' . substr($s['nbs'], 1, 4) . '.' . substr($s['nbs'], 5, 2) . '.' . substr($s['nbs'], 7, 2)); ?><?php endif; ?></small></span>
                         <form method="post" action="notas-fiscais.php?aba=config" data-danger data-confirm="Remover o serviço &quot;<?php echo vn_h($s['nome']); ?>&quot; da lista?"><input type="hidden" name="acao" value="serv_del"><input type="hidden" name="serv_id" value="<?php echo (int)$s['id']; ?>"><button type="submit" class="cb-btn sm bad icon" aria-label="Remover <?php echo vn_h($s['nome']); ?>"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></form></li>
                 <?php endforeach; ?>
             </ul>
@@ -769,6 +772,7 @@ if ($aba === 'config'):
             <input type="hidden" name="acao" value="serv_add">
             <div class="cb-f"><label for="nfSNome">Nome do serviço *</label><input id="nfSNome" name="nome" maxlength="120" required placeholder="Ex.: Instalação de câmeras (CFTV)"></div>
             <div class="cb-f"><label for="nfSCod">Código de tributação nacional * <small>(6 números)</small></label><input id="nfSCod" name="codigo" inputmode="numeric" maxlength="8" required placeholder="01.07.01"></div>
+            <div class="cb-f"><label for="nfSNbs">Código NBS <small>(opcional, 9 números)</small></label><input id="nfSNbs" name="nbs" inputmode="numeric" maxlength="12" placeholder="1.2001.60.00"></div>
             <div class="cb-f full"><button type="submit" class="cb-btn pri"><span class="material-symbols-outlined" aria-hidden="true">add</span>Adicionar serviço</button></div>
         </form>
     </section>
