@@ -44,6 +44,7 @@ function nf_ensure_tables(): void
         codigo VARCHAR(6) NOT NULL,
         nbs VARCHAR(9) NULL,
         cod_mun VARCHAR(3) NULL,
+        ind_op VARCHAR(6) NULL,
         criado_em DATETIME NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
@@ -70,6 +71,7 @@ function nf_ensure_tables(): void
         servico_codigo VARCHAR(6) NOT NULL,
         servico_nbs VARCHAR(9) NULL,
         servico_cod_mun VARCHAR(3) NULL,
+        servico_ind_op VARCHAR(6) NULL,
         valor DECIMAL(12,2) NOT NULL DEFAULT 0,
         competencia DATE NOT NULL,
         local_ibge VARCHAR(7) NOT NULL,
@@ -121,11 +123,14 @@ function nf_ensure_tables(): void
     nf_semear_servicos();
 }
 
-/* Servidor que já tinha as tabelas sem a coluna de Código NBS (cNBS) e Código de Tributação Municipal (cTribMun):
-   cria as colunas e, na primeira vez, já preenche o que já está confirmado por evidência real:
-   14.01.01 (manutenção) = NBS 1.2001.60.00 e código municipal 010 (confirmado na nota real nº86 da VN
-   emitida pelo outro sistema e no print do próprio sistema deles). 11.02.01 (monitoramento) = NBS 1.0106.19.00
-   (a contadora Danielle passou); o código municipal do 11.02.01 ainda não foi confirmado, fica em branco. */
+/* Servidor que já tinha as tabelas sem as colunas de Código NBS (cNBS), Código de Tributação Municipal
+   (cTribMun) e Código Indicador de Operação (cIndOp): cria as colunas e, na primeira vez, já preenche o
+   que já está confirmado por evidência real (2 notas reais da VN emitidas pelo outro sistema, nº84 em São
+   Paulo e nº86 em Santo André): 14.01.01 (manutenção, feito em Santo André) = NBS 1.2001.60.00, código
+   municipal 010, indicador de operação 050201. 11.02.01 (monitoramento, feito em São Paulo, segundo a
+   contadora) = NBS 1.0106.19.00 (ela passou), código municipal 001 e indicador de operação 020201 (nº84).
+   Se um dia esses serviços passarem a ser feitos num município diferente, esses 2 últimos códigos podem
+   mudar: eles valem pro município onde o serviço normalmente é feito, não pro serviço em si. */
 function nf_migrar_nbs(): void
 {
     if (!vn_column_exists('vn_nf_servicos', 'nbs')) {
@@ -134,11 +139,17 @@ function nf_migrar_nbs(): void
     if (!vn_column_exists('vn_nf_servicos', 'cod_mun')) {
         vn_exec('ALTER TABLE vn_nf_servicos ADD COLUMN cod_mun VARCHAR(3) NULL AFTER nbs');
     }
+    if (!vn_column_exists('vn_nf_servicos', 'ind_op')) {
+        vn_exec('ALTER TABLE vn_nf_servicos ADD COLUMN ind_op VARCHAR(6) NULL AFTER cod_mun');
+    }
     if (!vn_column_exists('vn_nf_notas', 'servico_nbs')) {
         vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN servico_nbs VARCHAR(9) NULL AFTER servico_codigo');
     }
     if (!vn_column_exists('vn_nf_notas', 'servico_cod_mun')) {
         vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN servico_cod_mun VARCHAR(3) NULL AFTER servico_nbs');
+    }
+    if (!vn_column_exists('vn_nf_notas', 'servico_ind_op')) {
+        vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN servico_ind_op VARCHAR(6) NULL AFTER servico_cod_mun');
     }
     if (nf_cfg('nbs_preenchido_contadora') === '') {
         vn_exec("UPDATE vn_nf_servicos SET nbs = '120016000' WHERE codigo = '140101' AND (nbs IS NULL OR nbs = '')");
@@ -148,6 +159,12 @@ function nf_migrar_nbs(): void
     if (nf_cfg('cod_mun_preenchido_nota86') === '') {
         vn_exec("UPDATE vn_nf_servicos SET cod_mun = '010' WHERE codigo = '140101' AND (cod_mun IS NULL OR cod_mun = '')");
         nf_cfg_set('cod_mun_preenchido_nota86', date('Y-m-d H:i:s'));
+    }
+    if (nf_cfg('ibscbs_preenchido_notas84_86') === '') {
+        vn_exec("UPDATE vn_nf_servicos SET cod_mun = '001' WHERE codigo = '110201' AND (cod_mun IS NULL OR cod_mun = '')");
+        vn_exec("UPDATE vn_nf_servicos SET ind_op = '050201' WHERE codigo = '140101' AND (ind_op IS NULL OR ind_op = '')");
+        vn_exec("UPDATE vn_nf_servicos SET ind_op = '020201' WHERE codigo = '110201' AND (ind_op IS NULL OR ind_op = '')");
+        nf_cfg_set('ibscbs_preenchido_notas84_86', date('Y-m-d H:i:s'));
     }
 }
 
@@ -313,7 +330,7 @@ function nf_pendencias(): array
 
 function nf_servicos(): array
 {
-    return vn_fetch_all('SELECT id, nome, codigo, nbs, cod_mun FROM vn_nf_servicos ORDER BY nome ASC');
+    return vn_fetch_all('SELECT id, nome, codigo, nbs, cod_mun, ind_op FROM vn_nf_servicos ORDER BY nome ASC');
 }
 
 /* -------------------------------------------------------------- validações */
@@ -484,11 +501,13 @@ function nf_validar(array $p, array $servicos): array
         $d['servico_codigo'] = '';
         $d['servico_nbs'] = '';
         $d['servico_cod_mun'] = '';
+        $d['servico_ind_op'] = '';
     } else {
         $d['servico_nome'] = (string)$serv['nome'];
         $d['servico_codigo'] = (string)$serv['codigo'];
         $d['servico_nbs'] = (string)($serv['nbs'] ?? '');
         $d['servico_cod_mun'] = (string)($serv['cod_mun'] ?? '');
+        $d['servico_ind_op'] = (string)($serv['ind_op'] ?? '');
     }
 
     $d['descricao'] = trim(preg_replace("/[ \t]+/", ' ', str_replace(["\r\n", "\r"], "\n", (string)($p['descricao'] ?? ''))));
@@ -850,6 +869,17 @@ function nf_payload(array $n): array
     if ($codMun !== '') {
         $p['codigo_tributacao_municipal_iss'] = $codMun;
     }
+    // Reforma tributária (IBS/CBS): CST (situação tributária) e cClassTrib (classificação tributária) são
+    // obrigatórios pra Focus. "000"/"000001" = tributação integral, regra geral (sem regime especial) -
+    // confirmado em 2 notas reais da VN emitidas pelo outro sistema (nº84 e nº86), igual nos dois.
+    $p['ibs_cbs_situacao_tributaria'] = '000';
+    $p['ibs_cbs_classificacao_tributaria'] = '000001';
+    // Código indicador de operação (cIndOp): opcional, mas varia pelo município onde o serviço é feito
+    // (confirmado: Santo André = 050201, São Paulo = 020201). Só manda quando já sabemos o certo.
+    $indOp = (string)($n['servico_ind_op'] ?? '');
+    if ($indOp !== '') {
+        $p['codigo_indicador_operacao'] = $indOp;
+    }
     $p['descricao_servico'] = (string)$n['descricao'];
     $p['valor_servico'] = round((float)$n['valor'], 2);
     $p['tributacao_iss'] = 1;
@@ -977,12 +1007,12 @@ function nf_emitir(array $d, string $usuario): array
     }
     $agora = date('Y-m-d H:i:s');
     vn_exec(
-        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
             $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_email'],
             $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
-            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['servico_nbs'], $d['servico_cod_mun'],
+            $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['servico_nbs'], $d['servico_cod_mun'], $d['servico_ind_op'],
             $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
         ]
     );

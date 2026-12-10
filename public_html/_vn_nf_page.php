@@ -184,11 +184,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $cod = nf_digits($_POST['codigo'] ?? '');
             $nbs = nf_digits($_POST['nbs'] ?? '');
             $codMun = nf_digits($_POST['cod_mun'] ?? '');
+            $indOp = nf_digits($_POST['ind_op'] ?? '');
             if (mb_strlen($nome) < 3) { throw new RuntimeException('Dê um nome ao serviço (mínimo 3 letras).'); }
             if (strlen($cod) !== 6) { throw new RuntimeException('O código de tributação nacional tem 6 números (ex.: 01.07.01 → 010701). O contador informa.'); }
             if ($nbs !== '' && strlen($nbs) !== 9) { throw new RuntimeException('O código NBS tem 9 números (ex.: 1.2001.60.00 → 120016000). Deixe em branco se o contador não informou.'); }
             if ($codMun !== '' && strlen($codMun) !== 3) { throw new RuntimeException('O código de tributação municipal tem 3 números (ex.: 010). Deixe em branco se o contador não informou.'); }
-            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, nbs, cod_mun, criado_em) VALUES (?, ?, ?, ?, ?)', [$nome, $cod, $nbs !== '' ? $nbs : null, $codMun !== '' ? $codMun : null, date('Y-m-d H:i:s')]);
+            if ($indOp !== '' && strlen($indOp) !== 6) { throw new RuntimeException('O código indicador de operação tem 6 números (ex.: 050201). Deixe em branco se não souber.'); }
+            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, nbs, cod_mun, ind_op, criado_em) VALUES (?, ?, ?, ?, ?, ?)', [$nome, $cod, $nbs !== '' ? $nbs : null, $codMun !== '' ? $codMun : null, $indOp !== '' ? $indOp : null, date('Y-m-d H:i:s')]);
             nf_responder(true, 'Serviço cadastrado.', nf_url('config'));
         } elseif ($acao === 'serv_conferir') {
             nf_cfg_set('servicos_conferidos', '1');
@@ -765,7 +767,7 @@ if ($aba === 'config'):
         <?php if ($servicos): ?>
             <ul class="nf-servs">
                 <?php foreach ($servicos as $s): ?>
-                    <li><span><strong><?php echo vn_h($s['nome']); ?></strong><small>Código <?php echo vn_h(substr($s['codigo'], 0, 2) . '.' . substr($s['codigo'], 2, 2) . '.' . substr($s['codigo'], 4, 2)); ?><?php if (!empty($s['cod_mun'])): ?>/<?php echo vn_h($s['cod_mun']); ?><?php endif; ?><?php if (!empty($s['nbs'])): ?> · NBS <?php echo vn_h(substr($s['nbs'], 0, 1) . '.' . substr($s['nbs'], 1, 4) . '.' . substr($s['nbs'], 5, 2) . '.' . substr($s['nbs'], 7, 2)); ?><?php endif; ?></small></span>
+                    <li><span><strong><?php echo vn_h($s['nome']); ?></strong><small>Código <?php echo vn_h(substr($s['codigo'], 0, 2) . '.' . substr($s['codigo'], 2, 2) . '.' . substr($s['codigo'], 4, 2)); ?><?php if (!empty($s['cod_mun'])): ?>/<?php echo vn_h($s['cod_mun']); ?><?php endif; ?><?php if (!empty($s['nbs'])): ?> · NBS <?php echo vn_h(substr($s['nbs'], 0, 1) . '.' . substr($s['nbs'], 1, 4) . '.' . substr($s['nbs'], 5, 2) . '.' . substr($s['nbs'], 7, 2)); ?><?php endif; ?><?php if (!empty($s['ind_op'])): ?> · Operação <?php echo vn_h($s['ind_op']); ?><?php endif; ?></small></span>
                         <form method="post" action="notas-fiscais.php?aba=config" data-danger data-confirm="Remover o serviço &quot;<?php echo vn_h($s['nome']); ?>&quot; da lista?"><input type="hidden" name="acao" value="serv_del"><input type="hidden" name="serv_id" value="<?php echo (int)$s['id']; ?>"><button type="submit" class="cb-btn sm bad icon" aria-label="Remover <?php echo vn_h($s['nome']); ?>"><span class="material-symbols-outlined" aria-hidden="true">delete</span></button></form></li>
                 <?php endforeach; ?>
             </ul>
@@ -776,6 +778,7 @@ if ($aba === 'config'):
             <div class="cb-f"><label for="nfSCod">Código de tributação nacional * <small>(6 números)</small></label><input id="nfSCod" name="codigo" inputmode="numeric" maxlength="8" required placeholder="01.07.01"></div>
             <div class="cb-f"><label for="nfSCodMun">Código de tributação municipal <small>(opcional, 3 números)</small></label><input id="nfSCodMun" name="cod_mun" inputmode="numeric" maxlength="3" placeholder="010"></div>
             <div class="cb-f"><label for="nfSNbs">Código NBS <small>(opcional, 9 números)</small></label><input id="nfSNbs" name="nbs" inputmode="numeric" maxlength="12" placeholder="1.2001.60.00"></div>
+            <div class="cb-f"><label for="nfSIndOp">Código indicador de operação <small>(opcional, 6 números)</small></label><input id="nfSIndOp" name="ind_op" inputmode="numeric" maxlength="6" placeholder="050201"></div>
             <div class="cb-f full"><button type="submit" class="cb-btn pri"><span class="material-symbols-outlined" aria-hidden="true">add</span>Adicionar serviço</button></div>
         </form>
     </section>
