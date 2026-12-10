@@ -24,6 +24,21 @@ const NF_UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG'
 
 const NF_FORMAS = ['pix' => 'PIX', 'boleto' => 'Boleto', 'transferencia' => 'Transferência', 'dinheiro' => 'Dinheiro', 'cartao' => 'Cartão'];
 
+// Código de tributação municipal (cTribMun) varia pela cidade onde o serviço foi feito, não só pelo
+// serviço - confirmado com 2 notas reais da 11.02.01 em cidades diferentes (São Paulo = 001, São
+// Caetano do Sul = 004). Essa tabela guarda as combinações serviço+cidade já confirmadas; fora daqui,
+// usa o valor padrão cadastrado no serviço (bom pra 14.01.01, que só é feito em Santo André).
+const NF_CTRIBMUN_POR_MUNICIPIO = [
+    '110201|3550308' => '001', // São Paulo/SP (nota 84)
+    '110201|3548807' => '004', // São Caetano do Sul/SP (nota 54)
+];
+
+function nf_tribmun_resolver(string $servicoCodigo, string $ibge, string $padraoServico): string
+{
+    $chave = $servicoCodigo . '|' . $ibge;
+    return NF_CTRIBMUN_POR_MUNICIPIO[$chave] ?? $padraoServico;
+}
+
 /* ---------------------------------------------------------------- tabelas */
 function nf_ensure_tables(): void
 {
@@ -536,6 +551,8 @@ function nf_validar(array $p, array $servicos): array
     $d['local_ibge'] = nf_digits($p['local_ibge'] ?? '');
     if (strlen($d['local_ibge']) !== 7) {
         $e['local_ibge'] = 'Informe o código IBGE do município onde o serviço foi feito (7 números).';
+    } elseif ($serv) {
+        $d['servico_cod_mun'] = nf_tribmun_resolver($d['servico_codigo'], $d['local_ibge'], $d['servico_cod_mun']);
     }
 
     $ret = (string)($p['iss_retido'] ?? '');
