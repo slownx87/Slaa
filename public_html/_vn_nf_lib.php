@@ -813,7 +813,11 @@ function nf_payload(array $n): array
         'codigo_municipio_emissora' => (int)nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
         'cnpj_prestador' => NF_EMITENTE_CNPJ,
         'codigo_opcao_simples_nacional' => (int)nf_cfg('opcao_simples', '3'),
-        'regime_tributario_simples_nacional' => (int)nf_cfg('regime_sn', '1'),
+        // Regra da contadora: o normal é recolher o ISS pelo Simples/DAS (regime 1, o de Configuração).
+        // Mas quando o cliente retém o ISS na nota (fora do município), a Focus precisa calcular o valor
+        // retido de verdade - então essa nota específica tem que ir no regime 2 (ISS pela NFS-e), senão o
+        // ISSQN Apurado fica em branco e não dá pra saber quanto foi retido.
+        'regime_tributario_simples_nacional' => ((int)($n['iss_retido'] ?? 0) === 1) ? 2 : (int)nf_cfg('regime_sn', '1'),
         'regime_especial_tributacao' => (int)nf_cfg('regime_especial', '0'),
     ];
     // Só manda a Inscrição Municipal do prestador se alguém preencheu em Configuração.
