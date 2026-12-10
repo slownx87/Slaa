@@ -424,6 +424,7 @@ if ($aba === 'notas'):
         $linhas = [
             ['Cliente', $n['tomador_nome']],
             [strlen($n['tomador_doc']) === 14 ? 'CNPJ' : 'CPF', $n['tomador_doc']],
+            ['Inscrição municipal', $n['tomador_im'] !== null && $n['tomador_im'] !== '' ? $n['tomador_im'] : '-'],
             ['E-mail', $n['tomador_email']],
             ['Telefone', $n['tomador_telefone']],
             ['Endereço', trim($n['tomador_logradouro'] . ', ' . $n['tomador_numero'] . ($n['tomador_complemento'] ? ' - ' . $n['tomador_complemento'] : '') . ' · ' . $n['tomador_bairro'] . ' · ' . $n['tomador_cidade'] . '/' . $n['tomador_uf'] . ' · CEP ' . $n['tomador_cep'])],
@@ -491,7 +492,7 @@ if ($aba === 'nova'):
     $v = $formValores ?? [];
     if ($copiar) {
         $v = [
-            'cliente_id' => $copiar['cliente_id'], 'tomador_nome' => $copiar['tomador_nome'], 'tomador_doc' => $copiar['tomador_doc'], 'tomador_email' => $copiar['tomador_email'],
+            'cliente_id' => $copiar['cliente_id'], 'tomador_nome' => $copiar['tomador_nome'], 'tomador_doc' => $copiar['tomador_doc'], 'tomador_im' => $copiar['tomador_im'], 'tomador_email' => $copiar['tomador_email'],
             'tomador_telefone' => $copiar['tomador_telefone'], 'tomador_cep' => $copiar['tomador_cep'], 'tomador_logradouro' => $copiar['tomador_logradouro'],
             'tomador_numero' => $copiar['tomador_numero'], 'tomador_complemento' => $copiar['tomador_complemento'], 'tomador_bairro' => $copiar['tomador_bairro'],
             'tomador_cidade' => $copiar['tomador_cidade'], 'tomador_uf' => $copiar['tomador_uf'], 'tomador_ibge' => $copiar['tomador_ibge'],
@@ -532,6 +533,7 @@ if ($aba === 'nova'):
                 </div>
                 <div class="cb-f full<?php echo $cl('tomador_nome'); ?>" data-campo="tomador_nome" data-rotulo="Nome do cliente"><label for="nfNome">Nome ou razão social *</label><input id="nfNome" name="tomador_nome" value="<?php echo $val('tomador_nome'); ?>" maxlength="180" required autocomplete="off"><?php echo $err('tomador_nome'); ?></div>
                 <div class="cb-f<?php echo $cl('tomador_doc'); ?>" data-campo="tomador_doc" data-rotulo="CPF ou CNPJ"><label for="nfDoc">CPF ou CNPJ *</label><input id="nfDoc" name="tomador_doc" value="<?php echo $val('tomador_doc'); ?>" inputmode="numeric" maxlength="18" required placeholder="Somente números"><?php echo $err('tomador_doc'); ?></div>
+                <div class="cb-f<?php echo $cl('tomador_im'); ?>" data-campo="tomador_im" data-rotulo="Inscrição municipal"><label for="nfIm">Inscrição municipal <small>(opcional, se o cliente tiver)</small></label><input id="nfIm" name="tomador_im" value="<?php echo $val('tomador_im'); ?>" inputmode="numeric" maxlength="15" placeholder="Só se o cliente te passar"><?php echo $err('tomador_im'); ?></div>
                 <div class="cb-f<?php echo $cl('tomador_email'); ?>" data-campo="tomador_email" data-rotulo="E-mail"><label for="nfEmail">E-mail *</label><input id="nfEmail" name="tomador_email" type="email" value="<?php echo $val('tomador_email'); ?>" maxlength="160" required placeholder="cliente@email.com"><?php echo $err('tomador_email'); ?></div>
                 <div class="cb-f full<?php echo $cl('tomador_telefone'); ?>" data-campo="tomador_telefone" data-rotulo="Telefone"><label for="nfTel">Telefone com DDD <small>(opcional)</small></label><input id="nfTel" name="tomador_telefone" type="tel" value="<?php echo $val('tomador_telefone'); ?>" inputmode="tel" maxlength="20" placeholder="(11) 91234-5678"><?php echo $err('tomador_telefone'); ?></div>
             </div>

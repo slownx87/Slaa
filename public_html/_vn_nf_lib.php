@@ -71,6 +71,7 @@ function nf_ensure_tables(): void
         cliente_id INT NULL,
         tomador_nome VARCHAR(180) NOT NULL,
         tomador_doc VARCHAR(14) NOT NULL,
+        tomador_im VARCHAR(15) NULL,
         tomador_email VARCHAR(160) NOT NULL,
         tomador_telefone VARCHAR(30) NULL,
         tomador_cep VARCHAR(8) NOT NULL,
@@ -165,6 +166,9 @@ function nf_migrar_nbs(): void
     }
     if (!vn_column_exists('vn_nf_notas', 'servico_ind_op')) {
         vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN servico_ind_op VARCHAR(6) NULL AFTER servico_cod_mun');
+    }
+    if (!vn_column_exists('vn_nf_notas', 'tomador_im')) {
+        vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN tomador_im VARCHAR(15) NULL AFTER tomador_doc');
     }
     if (nf_cfg('nbs_preenchido_contadora') === '') {
         vn_exec("UPDATE vn_nf_servicos SET nbs = '120016000' WHERE codigo = '140101' AND (nbs IS NULL OR nbs = '')");
@@ -456,6 +460,11 @@ function nf_validar(array $p, array $servicos): array
         }
     } else {
         $e['tomador_doc'] = 'CPF tem 11 números e CNPJ tem 14.';
+    }
+
+    $d['tomador_im'] = nf_digits($p['tomador_im'] ?? '');
+    if (strlen($d['tomador_im']) > 15) {
+        $d['tomador_im'] = substr($d['tomador_im'], 0, 15);
     }
 
     $d['tomador_email'] = nf_txt($p['tomador_email'] ?? '', 160);
@@ -854,6 +863,10 @@ function nf_payload(array $n): array
     } else {
         $p['cpf_tomador'] = $doc;
     }
+    $imTomador = nf_digits((string)($n['tomador_im'] ?? ''));
+    if ($imTomador !== '') {
+        $p['inscricao_municipal_tomador'] = $imTomador;
+    }
     $p['razao_social_tomador'] = (string)$n['tomador_nome'];
     $p['codigo_municipio_tomador'] = (int)$n['tomador_ibge'];
     $p['cep_tomador'] = (string)$n['tomador_cep'];
@@ -1033,10 +1046,10 @@ function nf_emitir(array $d, string $usuario): array
     }
     $agora = date('Y-m-d H:i:s');
     vn_exec(
-        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_im, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
-            $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_email'],
+            $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_im'] !== '' ? $d['tomador_im'] : null, $d['tomador_email'],
             $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
             $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['servico_nbs'], $d['servico_cod_mun'], $d['servico_ind_op'],
             $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
