@@ -544,6 +544,11 @@ function nf_validar(array $p, array $servicos): array
         $d['iss_retido'] = 0;
     } else {
         $d['iss_retido'] = (int)$ret;
+        // Confirmado pela Focus (erro "tpRetISSQN"): Santo André não tem regra de retenção do ISSQN
+        // parametrizada, então retido só é permitido quando o serviço é feito fora de Santo André.
+        if ($d['iss_retido'] === 1 && $d['local_ibge'] === NF_EMITENTE_IBGE) {
+            $e['iss_retido'] = 'Santo André não tem regra de retenção de ISS. "Retido" só vale pra serviço feito fora de Santo André.';
+        }
     }
 
     // Cobrança
