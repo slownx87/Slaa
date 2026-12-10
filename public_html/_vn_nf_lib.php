@@ -1255,7 +1255,8 @@ function nf_clientes(): array
     $docCol = vn_first_col('clientes', ['cnpj', 'cnpj_cliente', 'documento', 'cpf_cnpj']);
     $mailCol = vn_first_col('clientes', ['email', 'email_cliente', 'cliente_email']);
     $telCol = vn_first_col('clientes', ['telefone', 'telefone_cliente', 'celular', 'celular_cliente', 'fone']);
-    $sel = ["`$idCol` AS id", ($nomeCol ? "`$nomeCol`" : "CONCAT('Cliente #', `$idCol`)") . ' AS nome', ($docCol ? "`$docCol`" : "''") . ' AS doc', ($mailCol ? "`$mailCol`" : "''") . ' AS email', ($telCol ? "`$telCol`" : "''") . ' AS tel'];
+    $imCol = vn_first_col('clientes', ['inscricao_municipal', 'inscricao_municipal_cliente', 'insc_municipal', 'im']);
+    $sel = ["`$idCol` AS id", ($nomeCol ? "`$nomeCol`" : "CONCAT('Cliente #', `$idCol`)") . ' AS nome', ($docCol ? "`$docCol`" : "''") . ' AS doc', ($mailCol ? "`$mailCol`" : "''") . ' AS email', ($telCol ? "`$telCol`" : "''") . ' AS tel', ($imCol ? "`$imCol`" : "''") . ' AS im'];
     $rows = vn_fetch_all('SELECT ' . implode(', ', $sel) . ' FROM clientes ORDER BY nome ASC LIMIT 1500');
 
     $end = [];
@@ -1287,13 +1288,30 @@ function nf_clientes(): array
             }
         }
     }
+    // A inscrição municipal pode não existir como coluna no cadastro geral de clientes. Nesse caso,
+    // puxa da última nota já emitida pra esse CPF/CNPJ (quem digitou uma vez não precisa digitar de novo).
+    $imHist = [];
+    if (vn_column_exists('vn_nf_notas', 'tomador_im')) {
+        foreach (vn_fetch_all("SELECT tomador_doc, tomador_im FROM vn_nf_notas WHERE tomador_im IS NOT NULL AND tomador_im <> '' ORDER BY criado_em DESC") as $h) {
+            $docHist = (string)$h['tomador_doc'];
+            if (!isset($imHist[$docHist])) {
+                $imHist[$docHist] = (string)$h['tomador_im'];
+            }
+        }
+    }
     $out = [];
     foreach ($rows as $r) {
         $e = $end[(int)$r['id']] ?? [];
+        $doc = nf_digits($r['doc']);
+        $im = trim((string)($r['im'] ?? ''));
+        if ($im === '' && isset($imHist[$doc])) {
+            $im = $imHist[$doc];
+        }
         $out[] = [
             'id' => (int)$r['id'],
             'nome' => trim((string)$r['nome']),
-            'doc' => nf_digits($r['doc']),
+            'doc' => $doc,
+            'im' => $im,
             'email' => trim((string)$r['email']),
             'tel' => trim((string)$r['tel']),
             'cep' => nf_digits($e['cep'] ?? ''),

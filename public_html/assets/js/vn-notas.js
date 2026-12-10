@@ -359,6 +359,7 @@
     if (!c) return;
     set('tomador_nome', c.nome);
     set('tomador_doc', mascaraDoc(c.doc));
+    set('tomador_im', c.im);
     set('tomador_email', c.email);
     set('tomador_telefone', mascaraTel(c.tel));
     set('tomador_cep', mascaraCep(c.cep));
