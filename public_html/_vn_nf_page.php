@@ -155,12 +155,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $tokens[$k] = $novo;
                 }
             }
-            $temProd = array_key_exists('token_producao', $tokens) ? $tokens['token_producao'] !== '' : trim(nf_cfg('token_producao')) !== '';
-            if ($amb === 'producao' && !$temProd) { throw new RuntimeException('Para usar o ambiente de produção, informe antes o token de produção da Focus.'); }
+            $empAtual = nf_empresa_ativa();
+            $temProd = array_key_exists('token_producao', $tokens) ? $tokens['token_producao'] !== '' : trim((string)($empAtual['token_producao'] ?? '')) !== '';
+            if ($amb === 'producao' && !$temProd) { throw new RuntimeException('Para usar o ambiente de produção, informe antes o token de produção da Focus desta empresa.'); }
             $im = nf_digits($_POST['inscricao_municipal'] ?? '');
             if (strlen($im) > 20) { throw new RuntimeException('Inscrição Municipal grande demais.'); }
             $mun = nf_digits($_POST['municipio_ibge'] ?? '');
-            if (strlen($mun) !== 7) { throw new RuntimeException('O código IBGE do município da VN System tem 7 números (Santo André = 3547809).'); }
+            if (strlen($mun) !== 7) { throw new RuntimeException('O código IBGE do município da empresa tem 7 números (Santo André = 3547809).'); }
             $op = (string)($_POST['opcao_simples'] ?? '3');
             $rg = (string)($_POST['regime_sn'] ?? '1');
             $re = (string)($_POST['regime_especial'] ?? '0');
@@ -170,15 +171,110 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!is_array($j) || ($j && array_keys($j) === range(0, count($j) - 1))) { throw new RuntimeException('Os campos extras precisam ser um JSON no formato {"campo": "valor"}.'); }
                 $extra = $j ? json_encode($j, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '';
             }
-            foreach ($tokens as $k => $t) { nf_cfg_set($k, $t); }
-            nf_cfg_set('inscricao_municipal', $im);
-            nf_cfg_set('municipio_ibge', $mun);
-            nf_cfg_set('opcao_simples', in_array($op, ['1', '2', '3'], true) ? $op : '3');
-            nf_cfg_set('regime_sn', in_array($rg, ['1', '2', '3'], true) ? $rg : '1');
-            nf_cfg_set('regime_especial', in_array($re, ['0', '1', '2', '3', '4', '5', '6', '9'], true) ? $re : '0');
+            // Ambiente e campos extras são do app (compartilhados por todas as empresas). Token, IM,
+            // município e regime são de cada empresa (tabela vn_nf_empresas - cada empresa tem seu próprio
+            // token na Focus).
             nf_cfg_set('payload_extra', $extra);
             nf_cfg_set('ambiente', $amb);
+            $camposTok = '';
+            $paramsTok = [];
+            foreach ($tokens as $k => $t) { $camposTok .= ", $k = ?"; $paramsTok[] = $t !== '' ? $t : null; }
+            vn_exec(
+                "UPDATE vn_nf_empresas SET inscricao_municipal = ?, municipio_ibge = ?, opcao_simples = ?, regime_sn = ?, regime_especial = ?$camposTok WHERE id = ?",
+                array_merge(
+                    [
+                        $im !== '' ? $im : null, $mun,
+                        in_array($op, ['1', '2', '3'], true) ? $op : '3',
+                        in_array($rg, ['1', '2', '3'], true) ? $rg : '1',
+                        in_array($re, ['0', '1', '2', '3', '4', '5', '6', '9'], true) ? $re : '0',
+                    ],
+                    $paramsTok,
+                    [$empAtual['id']]
+                )
+            );
             nf_responder(true, 'Configuração salva. Ambiente atual: ' . ($amb === 'producao' ? 'PRODUÇÃO (notas valem de verdade).' : 'teste (notas sem valor fiscal).'), nf_url('config'));
+        } elseif ($acao === 'empresa_selecionar') {
+            $okSel = nf_empresa_selecionar((int)($_POST['empresa_id'] ?? 0));
+            nf_responder($okSel, $okSel ? 'Empresa selecionada.' : 'Empresa inválida.', nf_url('config'));
+        } elseif ($acao === 'empresa_cadastrar') {
+            $nome = nf_txt($_POST['nome'] ?? '', 180);
+            if (mb_strlen($nome) < 3) { throw new RuntimeException('Informe a razão social da empresa.'); }
+            $cnpj = nf_digits($_POST['cnpj'] ?? '');
+            if (strlen($cnpj) !== 14) { throw new RuntimeException('O CNPJ tem 14 números.'); }
+            if (vn_fetch_one('SELECT id FROM vn_nf_empresas WHERE cnpj = ?', [$cnpj])) { throw new RuntimeException('Já existe uma empresa com esse CNPJ cadastrada aqui.'); }
+            $munNome = nf_txt($_POST['municipio_nome'] ?? '', 120);
+            if (mb_strlen($munNome) < 2) { throw new RuntimeException('Informe o município da empresa.'); }
+            $uf = strtoupper(trim((string)($_POST['uf'] ?? '')));
+            if (!preg_match('/^[A-Z]{2}$/', $uf)) { throw new RuntimeException('A UF tem 2 letras (ex.: SP).'); }
+            $munIbge = nf_digits($_POST['municipio_ibge'] ?? '');
+            if (strlen($munIbge) !== 7) { throw new RuntimeException('O código IBGE do município tem 7 números.'); }
+            $cep = nf_digits($_POST['cep'] ?? '');
+            if ($cep !== '' && strlen($cep) !== 8) { throw new RuntimeException('O CEP tem 8 números.'); }
+            $cpfResp = nf_digits($_POST['cpf_responsavel'] ?? '');
+            if ($cpfResp !== '' && strlen($cpfResp) !== 11) { throw new RuntimeException('O CPF do responsável tem 11 números.'); }
+            $regimeTrib = (string)($_POST['regime_tributario'] ?? '1');
+            if (!in_array($regimeTrib, ['1', '2', '3', '4'], true)) { $regimeTrib = '1'; }
+            $opSimples = (string)($_POST['opcao_simples'] ?? '3');
+            if (!in_array($opSimples, ['1', '2', '3'], true)) { $opSimples = '3'; }
+            $regSn = (string)($_POST['regime_sn'] ?? '1');
+            if (!in_array($regSn, ['1', '2', '3'], true)) { $regSn = '1'; }
+            $tokenMaster = trim((string)($_POST['token_master'] ?? ''));
+            if ($tokenMaster === '') { $tokenMaster = trim(nf_cfg('token_master')); }
+            if ($tokenMaster === '') { throw new RuntimeException('Informe o Token Master da conta Focus (painel da Focus → Minha Conta) para cadastrar uma empresa nova.'); }
+            $certBase64 = '';
+            $certSenha = '';
+            $arqCert = $_FILES['certificado'] ?? null;
+            if ($arqCert && (int)($arqCert['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+                if ((int)$arqCert['error'] !== UPLOAD_ERR_OK) { throw new RuntimeException('Não consegui receber o arquivo do certificado. Tente enviar de novo.'); }
+                $certSenha = (string)($_POST['senha_certificado'] ?? '');
+                if ($certSenha === '') { throw new RuntimeException('Informe a senha do certificado enviado.'); }
+                $conteudo = file_get_contents($arqCert['tmp_name']);
+                if ($conteudo === false || $conteudo === '') { throw new RuntimeException('Não consegui ler o arquivo do certificado.'); }
+                $certBase64 = base64_encode($conteudo);
+            }
+            $dadosEmpresa = [
+                'nome' => $nome, 'cnpj' => $cnpj, 'municipio_nome' => $munNome, 'uf' => $uf,
+                'inscricao_estadual' => nf_digits($_POST['inscricao_estadual'] ?? ''),
+                'inscricao_municipal' => nf_digits($_POST['inscricao_municipal'] ?? ''),
+                'cep' => $cep, 'logradouro' => nf_txt($_POST['logradouro'] ?? '', 190), 'numero' => nf_txt($_POST['numero'] ?? '', 20),
+                'complemento' => nf_txt($_POST['complemento'] ?? '', 120), 'bairro' => nf_txt($_POST['bairro'] ?? '', 120),
+                'telefone' => nf_digits($_POST['telefone'] ?? ''), 'email' => trim((string)($_POST['email'] ?? '')),
+                'nome_responsavel' => nf_txt($_POST['nome_responsavel'] ?? '', 180), 'cpf_responsavel' => $cpfResp,
+                'regime_tributario' => (int)$regimeTrib, 'certificado_base64' => $certBase64, 'certificado_senha' => $certSenha,
+            ];
+            $rf = nf_empresa_criar_focus($dadosEmpresa, $tokenMaster);
+            if (!$rf['ok']) {
+                nf_responder(false, $rf['msg'], nf_url('config'));
+            }
+            $focus = $rf['focus'];
+            $agoraEmp = date('Y-m-d H:i:s');
+            vn_exec(
+                'INSERT INTO vn_nf_empresas (nome, cnpj, telefone, email, cep, logradouro, numero, complemento, bairro, municipio_nome, uf, municipio_ibge, inscricao_municipal, inscricao_estadual, nome_responsavel, cpf_responsavel, opcao_simples, regime_sn, regime_especial, token_producao, token_homologacao, focus_empresa_id, ativo, criado_em)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 1, ?)',
+                [
+                    $dadosEmpresa['nome'], $dadosEmpresa['cnpj'], $dadosEmpresa['telefone'] !== '' ? $dadosEmpresa['telefone'] : null,
+                    $dadosEmpresa['email'] !== '' ? $dadosEmpresa['email'] : null, $dadosEmpresa['cep'] !== '' ? $dadosEmpresa['cep'] : null,
+                    $dadosEmpresa['logradouro'] !== '' ? $dadosEmpresa['logradouro'] : null, $dadosEmpresa['numero'] !== '' ? $dadosEmpresa['numero'] : null,
+                    $dadosEmpresa['complemento'] !== '' ? $dadosEmpresa['complemento'] : null, $dadosEmpresa['bairro'] !== '' ? $dadosEmpresa['bairro'] : null,
+                    $dadosEmpresa['municipio_nome'], $dadosEmpresa['uf'], $dadosEmpresa['municipio_ibge'],
+                    $dadosEmpresa['inscricao_municipal'] !== '' ? $dadosEmpresa['inscricao_municipal'] : null,
+                    $dadosEmpresa['inscricao_estadual'] !== '' ? $dadosEmpresa['inscricao_estadual'] : null,
+                    $dadosEmpresa['nome_responsavel'] !== '' ? $dadosEmpresa['nome_responsavel'] : null,
+                    $dadosEmpresa['cpf_responsavel'] !== '' ? $dadosEmpresa['cpf_responsavel'] : null,
+                    $opSimples, $regSn,
+                    trim((string)($focus['token_producao'] ?? '')) !== '' ? trim((string)$focus['token_producao']) : null,
+                    trim((string)($focus['token_homologacao'] ?? '')) !== '' ? trim((string)$focus['token_homologacao']) : null,
+                    (int)($focus['id'] ?? 0) > 0 ? (int)$focus['id'] : null,
+                    $agoraEmp,
+                ]
+            );
+            $novoId = vn_last_id();
+            if (trim((string)($_POST['token_master'] ?? '')) !== '') {
+                nf_cfg_set('token_master', $tokenMaster);
+            }
+            nf_empresa_selecionar($novoId);
+            $avisoCert = $certBase64 === '' ? ' Falta enviar o certificado digital (aqui ou direto no painel da Focus) antes de emitir notas de verdade.' : '';
+            nf_responder(true, 'Empresa cadastrada na Focus e já selecionada.' . $avisoCert . ' Cadastre os serviços dela antes de emitir a primeira nota.', nf_url('config'));
         } elseif ($acao === 'serv_add') {
             $nome = nf_txt($_POST['nome'] ?? '', 120);
             $cod = nf_digits($_POST['codigo'] ?? '');
@@ -190,7 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($nbs !== '' && strlen($nbs) !== 9) { throw new RuntimeException('O código NBS tem 9 números (ex.: 1.2001.60.00 → 120016000). Deixe em branco se o contador não informou.'); }
             if ($codMun !== '' && strlen($codMun) !== 3) { throw new RuntimeException('O código de tributação municipal tem 3 números (ex.: 010). Deixe em branco se o contador não informou.'); }
             if ($indOp !== '' && strlen($indOp) !== 6) { throw new RuntimeException('O código indicador de operação tem 6 números (ex.: 050201). Deixe em branco se não souber.'); }
-            vn_exec('INSERT INTO vn_nf_servicos (nome, codigo, nbs, cod_mun, ind_op, criado_em) VALUES (?, ?, ?, ?, ?, ?)', [$nome, $cod, $nbs !== '' ? $nbs : null, $codMun !== '' ? $codMun : null, $indOp !== '' ? $indOp : null, date('Y-m-d H:i:s')]);
+            vn_exec('INSERT INTO vn_nf_servicos (empresa_id, nome, codigo, nbs, cod_mun, ind_op, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?)', [nf_empresa_ativa()['id'], $nome, $cod, $nbs !== '' ? $nbs : null, $codMun !== '' ? $codMun : null, $indOp !== '' ? $indOp : null, date('Y-m-d H:i:s')]);
             nf_responder(true, 'Serviço cadastrado.', nf_url('config'));
         } elseif ($acao === 'serv_conferir') {
             nf_cfg_set('servicos_conferidos', '1');
@@ -212,7 +308,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } catch (Throwable $e) {
         $msg = $e instanceof RuntimeException ? $e->getMessage() : vn_public_error($e, 'notas-fiscais');
-        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del', 'serv_conferir', 'focus_serie_consultar', 'focus_serie_definir'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
+        $volta = nf_url(in_array($acao, ['cob_pagar', 'cob_desfazer', 'cob_editar'], true) ? 'cobrancas' : (in_array($acao, ['cfg_salvar', 'serv_add', 'serv_del', 'serv_conferir', 'focus_serie_consultar', 'focus_serie_definir', 'empresa_selecionar', 'empresa_cadastrar'], true) ? 'config' : ($acao === 'emitir' ? 'nova' : 'notas')));
         nf_responder(false, $msg, $volta);
     }
 }
@@ -222,6 +318,8 @@ $flash = $_SESSION['nf_flash'] ?? null;
 unset($_SESSION['nf_flash']);
 
 $ambiente = nf_ambiente();
+$empresas = nf_empresas();
+$empresaAtiva = nf_empresa_ativa();
 $pend = nf_pendencias();
 $servicos = nf_servicos();
 $ativa = $aba === 'cobrancas' ? 'notas-cobrancas' : 'notas-fiscais';
@@ -236,8 +334,8 @@ $kN = vn_fetch_one(
         COALESCE(SUM(CASE WHEN status = 'erro' THEN 1 END), 0) AS q_erro,
         COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 END), 0) AS q_ok,
         COUNT(*) AS q_todas
-     FROM vn_nf_notas",
-    [$mesIni, $mesFim, $mesIni, $mesFim]
+     FROM vn_nf_notas WHERE empresa_id = ?",
+    [$mesIni, $mesFim, $mesIni, $mesFim, $empresaAtiva['id']]
 ) ?: [];
 
 $verNotas = (string)($_GET['ver'] ?? 'todas');
@@ -248,8 +346,8 @@ $pagina = max(1, (int)($_GET['p'] ?? 1));
 $notas = [];
 $totalNotas = 0;
 if ($aba === 'notas') {
-    $w = ['1=1'];
-    $pr = [];
+    $w = ['n.empresa_id = ?'];
+    $pr = [$empresaAtiva['id']];
     if ($verNotas === 'andamento') { $w[] = "n.status IN ('enviando','processando')"; }
     elseif ($verNotas !== 'todas') { $w[] = 'n.status = ?'; $pr[] = $verNotas; }
     if ($q !== '') {
@@ -275,8 +373,8 @@ $resumoCob = [];
 $cobrancas = [];
 if ($aba === 'cobrancas') {
     $resumoCob = nf_cob_resumo($hoje, $mesAtual);
-    $w = ['1=1'];
-    $pr = [];
+    $w = ['n.empresa_id = ?'];
+    $pr = [$empresaAtiva['id']];
     if ($verCob === 'abertas') { $w[] = "c.status = 'aberta'"; }
     elseif ($verCob === 'atrasadas') { $w[] = "c.status = 'aberta' AND c.vencimento < ?"; $pr[] = $hoje; }
     elseif ($verCob === 'pagas') { $w[] = "c.status = 'paga'"; }
@@ -504,7 +602,7 @@ if ($aba === 'nova'):
     $err = static function (string $k) use ($formErros): string { return isset($formErros[$k]) ? '<small class="nf-erro" role="alert">' . vn_h($formErros[$k]) . '</small>' : '<small class="nf-erro" role="alert" hidden></small>'; };
     $cl = static function (string $k) use ($formErros): string { return isset($formErros[$k]) ? ' is-erro' : ''; };
     $formRef = bin2hex(random_bytes(12));
-    $localIbge = (string)($v['local_ibge'] ?? nf_cfg('municipio_ibge', NF_EMITENTE_IBGE));
+    $localIbge = (string)($v['local_ibge'] ?? $empresaAtiva['municipio_ibge']);
     $competencia = (string)($v['competencia'] ?? $hoje);
     $venc = (string)($v['cob_vencimento'] ?? date('Y-m-d', strtotime('+7 days')));
     $forma = (string)($v['cob_forma'] ?? 'pix');
@@ -512,7 +610,7 @@ if ($aba === 'nova'):
 <?php if ($copiar): ?><div class="vn-alert info" role="note"><span>Dados copiados da nota recusada de <strong><?php echo vn_h($copiar['tomador_nome']); ?></strong>. Corrija o que for preciso e emita de novo: a nova nota <strong>substitui</strong> a recusada.<?php if ((string)$copiar['mensagem'] !== ''): ?> Motivo da recusa: <?php echo vn_h(mb_substr((string)$copiar['mensagem'], 0, 300)); ?><?php endif; ?></span></div><?php endif; ?>
 <?php if ($formErros): ?><div class="vn-alert err" role="alert">Faltam ou estão errados <?php echo count($formErros); ?> campo(s). Confira os avisos em vermelho.</div><?php endif; ?>
 
-<script type="application/json" id="nfDados"><?php echo nf_json(['clientes' => $clientes, 'sede_ibge' => nf_cfg('municipio_ibge', NF_EMITENTE_IBGE), 'hoje' => $hoje]); ?></script>
+<script type="application/json" id="nfDados"><?php echo nf_json(['clientes' => $clientes, 'sede_ibge' => $empresaAtiva['municipio_ibge'], 'hoje' => $hoje]); ?></script>
 
 <form method="post" action="notas-fiscais.php?aba=nova" id="nfForm" class="nf-form" novalidate autocomplete="off">
     <input type="hidden" name="acao" value="emitir">
@@ -711,14 +809,57 @@ if ($aba === 'cobrancas'):
 /* ============================================================== ABA: CONFIGURAÇÃO */
 if ($aba === 'config'):
     $cfg = nf_cfg_all(true);
-    $mH = nf_token_mascara($cfg['token_homologacao'] ?? '');
-    $mP = nf_token_mascara($cfg['token_producao'] ?? '');
-    $opS = nf_cfg('opcao_simples', '3'); $rgS = nf_cfg('regime_sn', '1'); $reS = nf_cfg('regime_especial', '0');
+    $mH = nf_token_mascara((string)($empresaAtiva['token_homologacao'] ?? ''));
+    $mP = nf_token_mascara((string)($empresaAtiva['token_producao'] ?? ''));
+    $opS = (string)$empresaAtiva['opcao_simples']; $rgS = (string)$empresaAtiva['regime_sn']; $reS = (string)$empresaAtiva['regime_especial'];
 ?>
 <div class="nf-config">
+    <section class="nf-card">
+        <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">apartment</span></span><div><h2>Empresa</h2><p>Todas usam a mesma conta na Focus, mas cada uma tem seu próprio cadastro, token, serviços, notas e cobranças - trocar aqui não mistura nada.</p></div></header>
+        <form method="post" action="notas-fiscais.php?aba=config" class="cb-form">
+            <input type="hidden" name="acao" value="empresa_selecionar">
+            <div class="cb-f full"><label for="nfEmpSel">Empresa em uso agora</label>
+                <select id="nfEmpSel" name="empresa_id">
+                    <?php foreach ($empresas as $e): ?>
+                        <option value="<?php echo (int)$e['id']; ?>"<?php echo (int)$e['id'] === (int)$empresaAtiva['id'] ? ' selected' : ''; ?>><?php echo vn_h($e['nome']); ?> · CNPJ <?php echo vn_h(nf_doc_fmt($e['cnpj'])); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="cb-f full"><button type="submit" class="cb-btn pri"><span class="material-symbols-outlined" aria-hidden="true">sync_alt</span>Trocar empresa</button></div>
+        </form>
+        <details class="nf-avancado">
+            <summary>+ Cadastrar nova empresa</summary>
+            <form method="post" action="notas-fiscais.php?aba=config" enctype="multipart/form-data" class="cb-form">
+                <input type="hidden" name="acao" value="empresa_cadastrar">
+                <div class="cb-f full"><label for="neTokM">Token Master da conta Focus <small>(painel Focus → Minha Conta; só pra cadastrar empresa nova, é diferente do token de cada empresa)</small></label><input id="neTokM" name="token_master" type="password" autocomplete="new-password" placeholder="<?php echo trim(nf_cfg('token_master')) !== '' ? 'Salvo (deixe em branco para manter)' : 'Cole o Token Master aqui'; ?>" spellcheck="false"></div>
+                <div class="cb-f"><label for="neNome">Razão social *</label><input id="neNome" name="nome" maxlength="180" required></div>
+                <div class="cb-f"><label for="neCnpj">CNPJ *</label><input id="neCnpj" name="cnpj" inputmode="numeric" maxlength="18" required placeholder="00.000.000/0000-00"></div>
+                <div class="cb-f"><label for="neMunNome">Município *</label><input id="neMunNome" name="municipio_nome" maxlength="120" required placeholder="Santo André"></div>
+                <div class="cb-f"><label for="neUf">UF *</label><input id="neUf" name="uf" maxlength="2" required placeholder="SP" style="text-transform:uppercase"></div>
+                <div class="cb-f"><label for="neMunIbge">Município (código IBGE) *</label><input id="neMunIbge" name="municipio_ibge" inputmode="numeric" maxlength="7" required placeholder="3547809"></div>
+                <div class="cb-f"><label for="neCep">CEP</label><input id="neCep" name="cep" inputmode="numeric" maxlength="9"></div>
+                <div class="cb-f"><label for="neLog">Logradouro</label><input id="neLog" name="logradouro" maxlength="190"></div>
+                <div class="cb-f"><label for="neNum">Número</label><input id="neNum" name="numero" maxlength="20"></div>
+                <div class="cb-f"><label for="neCompl">Complemento</label><input id="neCompl" name="complemento" maxlength="120"></div>
+                <div class="cb-f"><label for="neBairro">Bairro</label><input id="neBairro" name="bairro" maxlength="120"></div>
+                <div class="cb-f"><label for="neTel">Telefone</label><input id="neTel" name="telefone" inputmode="tel" maxlength="30"></div>
+                <div class="cb-f"><label for="neEmail">E-mail</label><input id="neEmail" name="email" type="email" maxlength="160"></div>
+                <div class="cb-f"><label for="neIe">Inscrição Estadual</label><input id="neIe" name="inscricao_estadual" inputmode="numeric" maxlength="20"></div>
+                <div class="cb-f"><label for="neIm">Inscrição Municipal</label><input id="neIm" name="inscricao_municipal" inputmode="numeric" maxlength="20"></div>
+                <div class="cb-f"><label for="neRespNome">Responsável (nome)</label><input id="neRespNome" name="nome_responsavel" maxlength="180"></div>
+                <div class="cb-f"><label for="neRespCpf">Responsável (CPF)</label><input id="neRespCpf" name="cpf_responsavel" inputmode="numeric" maxlength="14"></div>
+                <div class="cb-f"><label for="neRegFocus">Regime tributário (cadastro na Focus)</label><select id="neRegFocus" name="regime_tributario"><option value="1" selected>1 — Simples Nacional</option><option value="2">2 — Simples Nacional, excesso sublimite</option><option value="3">3 — Regime Normal</option><option value="4">4 — Simples Nacional MEI</option></select></div>
+                <div class="cb-f"><label for="neOp">Opção pelo Simples Nacional (usado na nota)</label><select id="neOp" name="opcao_simples"><option value="3" selected>3 — Microempresa / Pequeno porte (ME/EPP)</option><option value="2">2 — MEI</option><option value="1">1 — Não optante</option></select></div>
+                <div class="cb-f"><label for="neRg">Regime de apuração dos tributos</label><select id="neRg" name="regime_sn"><option value="1" selected>1 — Federais e ISS pelo Simples Nacional</option><option value="2">2 — Federais pelo Simples; ISS pela NFS-e</option><option value="3">3 — Federais e ISS pela NFS-e</option></select></div>
+                <div class="cb-f full"><label for="neCert">Certificado digital (.pfx/.p12) <small>(opcional aqui - também pode ser enviado direto no painel da Focus)</small></label><input id="neCert" name="certificado" type="file" accept=".pfx,.p12"></div>
+                <div class="cb-f full"><label for="neCertSenha">Senha do certificado <small>(só se enviar o certificado acima)</small></label><input id="neCertSenha" name="senha_certificado" type="password" autocomplete="new-password"></div>
+                <div class="cb-f full"><button type="submit" class="cb-btn pri"><span class="material-symbols-outlined" aria-hidden="true">add_business</span>Cadastrar na Focus</button></div>
+            </form>
+        </details>
+    </section>
     <form method="post" class="nf-card" data-nf-form-config action="notas-fiscais.php?aba=config">
         <input type="hidden" name="acao" value="cfg_salvar">
-        <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">tune</span></span><div><h2>Ligação com a Focus NFe</h2><p>É a Focus quem fala com a prefeitura. Cole aqui o token da conta <strong>VN System</strong> (painel da Focus → Minha Conta → Tokens).</p></div></header>
+        <header class="nf-card-h"><span class="nf-num"><span class="material-symbols-outlined" aria-hidden="true">tune</span></span><div><h2>Ligação com a Focus NFe</h2><p>É a Focus quem fala com a prefeitura. Cada empresa tem o seu próprio token na Focus: cole aqui o token de <strong><?php echo vn_h($empresaAtiva['nome']); ?></strong> (painel da Focus → essa empresa → Tokens).</p></div></header>
         <div class="cb-form">
             <fieldset class="cb-f full nf-radios"><legend class="lbl">Ambiente em uso *</legend>
                 <label class="nf-radio"><input type="radio" name="ambiente" value="homologacao"<?php echo $ambiente === 'homologacao' ? ' checked' : ''; ?>><span>Teste (homologação) <small>as notas não têm valor fiscal. Use para testar à vontade.</small></span></label>
@@ -733,10 +874,10 @@ if ($aba === 'config'):
                 <small>Os tokens ficam guardados só no banco de dados do sistema e nunca aparecem inteiros na tela.</small></div>
         </div>
 
-        <div class="nf-sub">Dados da VN System <span>CNPJ 58.181.863/0001-92 · Simples Nacional</span></div>
+        <div class="nf-sub">Dados de <?php echo vn_h($empresaAtiva['nome']); ?> <span>CNPJ <?php echo vn_h(nf_doc_fmt($empresaAtiva['cnpj'])); ?></span></div>
         <div class="cb-form">
-            <div class="cb-f"><label for="nfIm">Inscrição Municipal <small>(Santo André, opcional)</small></label><input id="nfIm" name="inscricao_municipal" value="<?php echo vn_h($cfg['inscricao_municipal'] ?? ''); ?>" inputmode="numeric" maxlength="20" placeholder="Número da prefeitura (deixe em branco se não tiver)"><small>Deixe em branco: Santo André recusa a nota se a IM for enviada sem estar cadastrada com informações complementares no CNC da NFS-e nacional. Só preencha se o contador confirmar que precisa.</small></div>
-            <div class="cb-f"><label for="nfMun">Município da VN System (IBGE) *</label><input id="nfMun" name="municipio_ibge" value="<?php echo vn_h(nf_cfg('municipio_ibge', NF_EMITENTE_IBGE)); ?>" inputmode="numeric" maxlength="7" required><small>Santo André/SP = 3547809.</small></div>
+            <div class="cb-f"><label for="nfIm">Inscrição Municipal <small>(opcional)</small></label><input id="nfIm" name="inscricao_municipal" value="<?php echo vn_h((string)($empresaAtiva['inscricao_municipal'] ?? '')); ?>" inputmode="numeric" maxlength="20" placeholder="Número da prefeitura (deixe em branco se não tiver)"><small>Deixe em branco se a prefeitura recusar a nota com IM sem estar cadastrada com informações complementares no CNC da NFS-e nacional (foi o caso de Santo André). Só preencha se o contador confirmar que precisa.</small></div>
+            <div class="cb-f"><label for="nfMun">Município da empresa (IBGE) *</label><input id="nfMun" name="municipio_ibge" value="<?php echo vn_h((string)$empresaAtiva['municipio_ibge']); ?>" inputmode="numeric" maxlength="7" required><small>Santo André/SP = 3547809.</small></div>
         </div>
         <details class="nf-avancado"><summary>Avançado (o contador confirma; o padrão já serve para ME no Simples)</summary>
             <div class="cb-form">

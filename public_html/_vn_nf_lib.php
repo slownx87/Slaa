@@ -53,8 +53,43 @@ function nf_ensure_tables(): void
         valor TEXT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
+    // Multi-empresa: cada empresa que emite nota pela nossa conta da Focus tem sua própria linha aqui.
+    // Importante: na Focus, cada empresa cadastrada tem o SEU PRÓPRIO token (de homologação e de produção)
+    // - não é um token só pra conta inteira. Por isso token_producao/token_homologacao ficam aqui, por
+    // empresa, e não em vn_nf_config. A VN System é sempre a id=1 (semeada por nf_migrar_empresas a partir
+    // do que já estava fixo/configurado), pra não quebrar nada que já funciona.
+    vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_empresas (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        nome VARCHAR(180) NOT NULL,
+        cnpj VARCHAR(14) NOT NULL,
+        telefone VARCHAR(30) NULL,
+        email VARCHAR(160) NULL,
+        cep VARCHAR(8) NULL,
+        logradouro VARCHAR(190) NULL,
+        numero VARCHAR(20) NULL,
+        complemento VARCHAR(120) NULL,
+        bairro VARCHAR(120) NULL,
+        municipio_nome VARCHAR(120) NULL,
+        uf CHAR(2) NULL,
+        municipio_ibge VARCHAR(7) NOT NULL,
+        inscricao_municipal VARCHAR(15) NULL,
+        inscricao_estadual VARCHAR(20) NULL,
+        nome_responsavel VARCHAR(180) NULL,
+        cpf_responsavel VARCHAR(11) NULL,
+        opcao_simples TINYINT NOT NULL DEFAULT 3,
+        regime_sn TINYINT NOT NULL DEFAULT 1,
+        regime_especial TINYINT NOT NULL DEFAULT 0,
+        token_producao VARCHAR(80) NULL,
+        token_homologacao VARCHAR(80) NULL,
+        focus_empresa_id INT NULL,
+        ativo TINYINT(1) NOT NULL DEFAULT 1,
+        criado_em DATETIME NOT NULL,
+        UNIQUE KEY uq_vn_nf_empresas_cnpj (cnpj)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
     vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_servicos (
         id INT AUTO_INCREMENT PRIMARY KEY,
+        empresa_id INT NOT NULL DEFAULT 1,
         nome VARCHAR(120) NOT NULL,
         codigo VARCHAR(6) NOT NULL,
         nbs VARCHAR(9) NULL,
@@ -65,6 +100,7 @@ function nf_ensure_tables(): void
 
     vn_exec("CREATE TABLE IF NOT EXISTS vn_nf_notas (
         id INT AUTO_INCREMENT PRIMARY KEY,
+        empresa_id INT NOT NULL DEFAULT 1,
         ref VARCHAR(80) NOT NULL,
         ambiente VARCHAR(12) NOT NULL DEFAULT 'homologacao',
         status VARCHAR(20) NOT NULL DEFAULT 'enviando',
@@ -136,7 +172,44 @@ function nf_ensure_tables(): void
 
     nf_migrar_legado();
     nf_migrar_nbs();
+    nf_migrar_empresas();
     nf_semear_servicos();
+}
+
+/* Servidor que já tinha vn_nf_servicos/vn_nf_notas sem empresa_id: cria a coluna (com DEFAULT 1, que é
+   a própria VN System) e semeia a linha 1 de vn_nf_empresas com os dados que já estavam fixos no código
+   (NF_EMITENTE_*) ou configurados em "Configuração" - assim nada muda pra quem já usa o sistema. */
+function nf_migrar_empresas(): void
+{
+    if (!vn_column_exists('vn_nf_servicos', 'empresa_id')) {
+        vn_exec('ALTER TABLE vn_nf_servicos ADD COLUMN empresa_id INT NOT NULL DEFAULT 1 AFTER id');
+    }
+    if (!vn_column_exists('vn_nf_notas', 'empresa_id')) {
+        vn_exec('ALTER TABLE vn_nf_notas ADD COLUMN empresa_id INT NOT NULL DEFAULT 1 AFTER id');
+    }
+    if (!vn_column_exists('vn_nf_empresas', 'token_producao')) {
+        vn_exec('ALTER TABLE vn_nf_empresas ADD COLUMN token_producao VARCHAR(80) NULL AFTER regime_especial');
+    }
+    if (!vn_column_exists('vn_nf_empresas', 'token_homologacao')) {
+        vn_exec('ALTER TABLE vn_nf_empresas ADD COLUMN token_homologacao VARCHAR(80) NULL AFTER token_producao');
+    }
+    if (vn_fetch_one('SELECT id FROM vn_nf_empresas WHERE id = 1')) {
+        return;
+    }
+    // Os tokens da VN já estavam salvos em vn_nf_config (conta tinha só uma empresa até aqui); migra pra
+    // dentro da linha da empresa, que é onde token por empresa passa a morar a partir de agora.
+    vn_exec(
+        'INSERT INTO vn_nf_empresas (id, nome, cnpj, municipio_ibge, inscricao_municipal, opcao_simples, regime_sn, regime_especial, token_producao, token_homologacao, ativo, criado_em)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+        [
+            NF_EMITENTE_NOME, NF_EMITENTE_CNPJ, nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
+            nf_digits(nf_cfg('inscricao_municipal')) !== '' ? nf_digits(nf_cfg('inscricao_municipal')) : null,
+            (int)nf_cfg('opcao_simples', '3'), (int)nf_cfg('regime_sn', '1'), (int)nf_cfg('regime_especial', '0'),
+            trim(nf_cfg('token_producao')) !== '' ? trim(nf_cfg('token_producao')) : null,
+            trim(nf_cfg('token_homologacao')) !== '' ? trim(nf_cfg('token_homologacao')) : null,
+            date('Y-m-d H:i:s'),
+        ]
+    );
 }
 
 /* Servidor que já tinha as tabelas sem as colunas de Código NBS (cNBS), Código de Tributação Municipal
@@ -300,14 +373,66 @@ function nf_cfg_set(string $chave, string $valor): void
     nf_cfg_all(true);
 }
 
+/* --------------------------------------------------------------- multi-empresa */
+function nf_empresas(bool $somenteAtivas = true): array
+{
+    $sql = 'SELECT * FROM vn_nf_empresas';
+    if ($somenteAtivas) {
+        $sql .= ' WHERE ativo = 1';
+    }
+    $sql .= ' ORDER BY id ASC';
+    return vn_fetch_all($sql);
+}
+
+function nf_empresa_por_id(int $id): ?array
+{
+    $e = vn_fetch_one('SELECT * FROM vn_nf_empresas WHERE id = ?', [$id]);
+    return $e ?: null;
+}
+
+/* Empresa escolhida nesta sessão (seletor na tela de Configuração). Sem escolha ainda, ou escolha
+   inválida/desativada, cai pra empresa de menor id (a VN System, sempre id=1) - assim quem nunca mexeu
+   no seletor continua vendo exatamente o que sempre viu. */
+function nf_empresa_ativa(): array
+{
+    $id = (int)($_SESSION['nf_empresa_id'] ?? 0);
+    if ($id > 0) {
+        $e = nf_empresa_por_id($id);
+        if ($e && (int)$e['ativo'] === 1) {
+            return $e;
+        }
+    }
+    $todas = nf_empresas();
+    if ($todas) {
+        return $todas[0];
+    }
+    return [
+        'id' => 1, 'nome' => NF_EMITENTE_NOME, 'cnpj' => NF_EMITENTE_CNPJ, 'municipio_ibge' => NF_EMITENTE_IBGE,
+        'inscricao_municipal' => null, 'opcao_simples' => 3, 'regime_sn' => 1, 'regime_especial' => 0,
+        'token_producao' => '', 'token_homologacao' => '',
+    ];
+}
+
+function nf_empresa_selecionar(int $id): bool
+{
+    $e = nf_empresa_por_id($id);
+    if (!$e || (int)$e['ativo'] !== 1) {
+        return false;
+    }
+    $_SESSION['nf_empresa_id'] = $id;
+    return true;
+}
+
 function nf_ambiente(): string
 {
     return nf_cfg('ambiente', 'homologacao') === 'producao' ? 'producao' : 'homologacao';
 }
 
+/* Cada empresa cadastrada na Focus tem o SEU PRÓPRIO token (a Focus não tem um token único pra conta toda). */
 function nf_token(): string
 {
-    return trim(nf_cfg(nf_ambiente() === 'producao' ? 'token_producao' : 'token_homologacao'));
+    $emp = nf_empresa_ativa();
+    return trim((string)($emp[nf_ambiente() === 'producao' ? 'token_producao' : 'token_homologacao'] ?? ''));
 }
 
 /* "••••9X2Z": o token nunca volta inteiro para a tela. */
@@ -347,9 +472,10 @@ function nf_pendencias(): array
     return $p;
 }
 
-function nf_servicos(): array
+function nf_servicos(?int $empresaId = null): array
 {
-    return vn_fetch_all('SELECT id, nome, codigo, nbs, cod_mun, ind_op FROM vn_nf_servicos ORDER BY nome ASC');
+    $empresaId = $empresaId ?? (int)nf_empresa_ativa()['id'];
+    return vn_fetch_all('SELECT id, nome, codigo, nbs, cod_mun, ind_op FROM vn_nf_servicos WHERE empresa_id = ? ORDER BY nome ASC', [$empresaId]);
 }
 
 /* -------------------------------------------------------------- validações */
@@ -571,9 +697,9 @@ function nf_validar(array $p, array $servicos): array
     } else {
         $d['iss_retido'] = (int)$ret;
         // Confirmado pela Focus (erro "tpRetISSQN"): Santo André não tem regra de retenção do ISSQN
-        // parametrizada, então retido só é permitido quando o serviço é feito fora de Santo André.
-        if ($d['iss_retido'] === 1 && $d['local_ibge'] === NF_EMITENTE_IBGE) {
-            $e['iss_retido'] = 'Santo André não tem regra de retenção de ISS. "Retido" só vale pra serviço feito fora de Santo André.';
+        // parametrizada, então retido só é permitido quando o serviço é feito fora da cidade da empresa.
+        if ($d['iss_retido'] === 1 && $d['local_ibge'] === nf_empresa_ativa()['municipio_ibge']) {
+            $e['iss_retido'] = 'Esse município não tem regra de retenção de ISS. "Retido" só vale pra serviço feito fora da cidade da empresa.';
         }
     }
 
@@ -676,13 +802,15 @@ function nf_erro_texto(array $r): string
 /* ------------------------------------------------ API de Empresas (conta na Focus, não a nota em si) */
 /* Dá pra consultar/trocar coisas do cadastro da empresa na Focus (ex.: série do RPS da NFSe Nacional), pra
    evitar que a numeração colida com outro sistema que a VN já usa. Essa API é sempre no servidor de PRODUÇÃO
-   da Focus e usa o token de PRODUÇÃO, mesmo que o app esteja configurado em ambiente de homologação — é a
-   própria Focus quem decide assim (não tem servidor de empresas separado por ambiente). */
-function nf_empresa_http(string $metodo, string $caminho, ?array $corpo = null): array
+   da Focus e usa o token de PRODUÇÃO DA PRÓPRIA EMPRESA (cada empresa tem o seu), mesmo que o app esteja
+   configurado em ambiente de homologação — é a própria Focus quem decide assim (não tem servidor de
+   empresas separado por ambiente). $tokenForcado é só pra ações que ainda não têm token de empresa (ex.:
+   cadastrar uma empresa nova usando o Token Master da conta). */
+function nf_empresa_http(string $metodo, string $caminho, ?array $corpo = null, ?string $tokenForcado = null): array
 {
-    $token = trim(nf_cfg('token_producao'));
+    $token = $tokenForcado !== null ? trim($tokenForcado) : trim((string)(nf_empresa_ativa()['token_producao'] ?? ''));
     if ($token === '') {
-        return ['http' => 0, 'json' => null, 'erro' => 'Falta o token de PRODUÇÃO da Focus em Configuração (precisa dele mesmo só pra consultar/ajustar a numeração).'];
+        return ['http' => 0, 'json' => null, 'erro' => 'Falta o token de PRODUÇÃO da Focus desta empresa em Configuração (precisa dele mesmo só pra consultar/ajustar a numeração).'];
     }
     if (!function_exists('curl_init')) {
         return ['http' => 0, 'json' => null, 'erro' => 'O servidor não tem a extensão cURL ligada (peça à hospedagem).'];
@@ -715,10 +843,12 @@ function nf_empresa_http(string $metodo, string $caminho, ?array $corpo = null):
     return ['http' => $http, 'json' => $json, 'erro' => ''];
 }
 
-/* Acha o cadastro da VN na Focus pelo CNPJ (a API de Empresas identifica pelo "id" interno dela, não pelo CNPJ). */
-function nf_empresa_achar(): array
+/* Acha o cadastro da empresa ativa na Focus pelo CNPJ (a API de Empresas identifica pelo "id" interno dela,
+   não pelo CNPJ). Sem $cnpj informado, usa o CNPJ da empresa selecionada no momento. */
+function nf_empresa_achar(?string $cnpj = null): array
 {
-    $r = nf_empresa_http('GET', '/empresas?cnpj=' . NF_EMITENTE_CNPJ);
+    $cnpj = $cnpj !== null ? nf_digits($cnpj) : nf_digits((string)nf_empresa_ativa()['cnpj']);
+    $r = nf_empresa_http('GET', '/empresas?cnpj=' . $cnpj);
     if ($r['erro'] !== '') {
         return ['ok' => false, 'msg' => $r['erro']];
     }
@@ -729,11 +859,68 @@ function nf_empresa_achar(): array
         return ['ok' => false, 'msg' => 'A Focus respondeu algo inesperado (HTTP ' . (int)$r['http'] . ').'];
     }
     foreach ($r['json'] as $emp) {
-        if (is_array($emp) && nf_digits((string)($emp['cnpj'] ?? '')) === NF_EMITENTE_CNPJ) {
+        if (is_array($emp) && nf_digits((string)($emp['cnpj'] ?? '')) === $cnpj) {
             return ['ok' => true, 'empresa' => $emp];
         }
     }
-    return ['ok' => false, 'msg' => 'Não encontrei a VN System (CNPJ ' . NF_EMITENTE_CNPJ . ') cadastrada nessa conta da Focus.'];
+    return ['ok' => false, 'msg' => 'Não encontrei essa empresa (CNPJ ' . $cnpj . ') cadastrada nessa conta da Focus.'];
+}
+
+/* Cadastra uma empresa NOVA na Focus (POST /v2/empresas). Usa o Token Master da conta - é o único momento em
+   que ele entra em jogo, porque a empresa ainda não tem o próprio token. Em caso de sucesso, a Focus devolve
+   o id interno dela e os tokens de homologação/produção já gerados para essa empresa. */
+function nf_empresa_criar_focus(array $dados, string $tokenMaster): array
+{
+    $corpo = array_filter([
+        'nome' => $dados['nome'],
+        'cnpj' => $dados['cnpj'],
+        'municipio' => $dados['municipio_nome'],
+        'uf' => $dados['uf'],
+        'inscricao_estadual' => $dados['inscricao_estadual'] !== '' ? $dados['inscricao_estadual'] : null,
+        'inscricao_municipal' => $dados['inscricao_municipal'] !== '' ? $dados['inscricao_municipal'] : null,
+        'cep' => $dados['cep'] !== '' ? $dados['cep'] : null,
+        'logradouro' => $dados['logradouro'] !== '' ? $dados['logradouro'] : null,
+        'numero' => $dados['numero'] !== '' ? $dados['numero'] : null,
+        'complemento' => $dados['complemento'] !== '' ? $dados['complemento'] : null,
+        'bairro' => $dados['bairro'] !== '' ? $dados['bairro'] : null,
+        'telefone' => $dados['telefone'] !== '' ? $dados['telefone'] : null,
+        'email' => $dados['email'] !== '' ? $dados['email'] : null,
+        'nome_responsavel' => $dados['nome_responsavel'] !== '' ? $dados['nome_responsavel'] : null,
+        'cpf_responsavel' => $dados['cpf_responsavel'] !== '' ? $dados['cpf_responsavel'] : null,
+        'regime_tributario' => $dados['regime_tributario'],
+    ], static fn($v) => $v !== null);
+    $corpo['habilita_nfsen_producao'] = true;
+    $corpo['habilita_nfsen_homologacao'] = true;
+    $corpo['habilita_nfse'] = false; // a Focus não deixa habilitar junto com habilita_nfsen_producao
+    if ($dados['certificado_base64'] !== '') {
+        $corpo['arquivo_certificado_base64'] = $dados['certificado_base64'];
+        $corpo['senha_certificado'] = $dados['certificado_senha'];
+    }
+    $r = nf_empresa_http('POST', '/empresas', $corpo, $tokenMaster);
+    if ($r['erro'] !== '') {
+        return ['ok' => false, 'msg' => $r['erro']];
+    }
+    if ($r['http'] === 401) {
+        return ['ok' => false, 'msg' => 'A Focus recusou o Token Master (não autorizado). Confira em Configuração → Empresa.'];
+    }
+    if ($r['http'] >= 200 && $r['http'] < 300 && is_array($r['json'])) {
+        return ['ok' => true, 'focus' => $r['json']];
+    }
+    $msg = 'A Focus recusou o cadastro (HTTP ' . (int)$r['http'] . ').';
+    if (is_array($r['json'])) {
+        if (!empty($r['json']['erros']) && is_array($r['json']['erros'])) {
+            $partes = [];
+            foreach ($r['json']['erros'] as $er) {
+                $partes[] = trim((string)($er['campo'] ?? '') . ': ' . (string)($er['mensagem'] ?? ''), ': ');
+            }
+            if ($partes) {
+                $msg .= ' ' . implode(' · ', $partes);
+            }
+        } elseif (!empty($r['json']['mensagem'])) {
+            $msg .= ' ' . (string)$r['json']['mensagem'];
+        }
+    }
+    return ['ok' => false, 'msg' => $msg];
 }
 
 /* Só consulta a série/próximo número atuais (não muda nada). */
@@ -834,6 +1021,7 @@ function nf_url_abs(string $u): string
 /* Monta o JSON enviado à Focus (NFS-e Nacional). */
 function nf_payload(array $n): array
 {
+    $emp = nf_empresa_por_id((int)($n['empresa_id'] ?? 1)) ?? nf_empresa_ativa();
     $doc = (string)$n['tomador_doc'];
     $p = [
         // -2min de folga: erro oficial E0008 (dhEmi não pode ser posterior ao processamento no
@@ -841,20 +1029,20 @@ function nf_payload(array $n): array
         // relógio da Focus/ADN no instante exato do envio.
         'data_emissao' => (new DateTime('now', new DateTimeZone('America/Sao_Paulo')))->modify('-2 minutes')->format('Y-m-d\TH:i:sP'),
         'data_competencia' => (string)$n['competencia'],
-        'codigo_municipio_emissora' => (int)nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
-        'cnpj_prestador' => NF_EMITENTE_CNPJ,
-        'codigo_opcao_simples_nacional' => (int)nf_cfg('opcao_simples', '3'),
+        'codigo_municipio_emissora' => (int)$emp['municipio_ibge'],
+        'cnpj_prestador' => (string)$emp['cnpj'],
+        'codigo_opcao_simples_nacional' => (int)$emp['opcao_simples'],
         // Regra da contadora: o normal é recolher o ISS pelo Simples/DAS (regime 1, o de Configuração).
         // Mas quando o cliente retém o ISS na nota (fora do município), a Focus precisa calcular o valor
         // retido de verdade - então essa nota específica tem que ir no regime 2 (ISS pela NFS-e), senão o
         // ISSQN Apurado fica em branco e não dá pra saber quanto foi retido.
-        'regime_tributario_simples_nacional' => ((int)($n['iss_retido'] ?? 0) === 1) ? 2 : (int)nf_cfg('regime_sn', '1'),
-        'regime_especial_tributacao' => (int)nf_cfg('regime_especial', '0'),
+        'regime_tributario_simples_nacional' => ((int)($n['iss_retido'] ?? 0) === 1) ? 2 : (int)$emp['regime_sn'],
+        'regime_especial_tributacao' => (int)$emp['regime_especial'],
     ];
-    // Só manda a Inscrição Municipal do prestador se alguém preencheu em Configuração.
+    // Só manda a Inscrição Municipal do prestador se a empresa tiver uma cadastrada.
     // Santo André recusa a nota se vier IM sem ter "informações complementares" cadastradas
     // no CNC da NFS-e nacional para a empresa: "IM do prestador não deve ser informado...".
-    $imPrest = nf_digits(nf_cfg('inscricao_municipal'));
+    $imPrest = nf_digits((string)($emp['inscricao_municipal'] ?? ''));
     if ($imPrest !== '') {
         $p['inscricao_municipal_prestador'] = $imPrest;
     }
@@ -888,7 +1076,7 @@ function nf_payload(array $n): array
     // "Para ME/EPP o indicador de informação de valor total de tributos não pode ser informado." Nesse caso manda os
     // percentuais zerados (Federais/Estaduais/Municipais), igual a uma NFS-e real já emitida pela VN System em
     // produção por outro emissor (nº 86, mesmo CNPJ): lá aparece "Federais: 0,00%; Estaduais: 0,00%; Municipais: 0,00%".
-    if ((string)nf_cfg('opcao_simples', '3') === '1') {
+    if ((string)$emp['opcao_simples'] === '1') {
         $p['indicador_total_tributacao'] = 0;
     } else {
         $p['percentual_total_tributos_federais'] = 0;
@@ -962,7 +1150,7 @@ function nf_excluir_erros(): array
 {
     $ok = 0;
     $ficou = 0;
-    foreach (vn_fetch_all("SELECT id FROM vn_nf_notas WHERE status = 'erro'") as $r) {
+    foreach (vn_fetch_all("SELECT id FROM vn_nf_notas WHERE status = 'erro' AND empresa_id = ?", [(int)nf_empresa_ativa()['id']]) as $r) {
         if (nf_excluir_erro((int)$r['id'])['ok']) {
             $ok++;
         } else {
@@ -1045,11 +1233,12 @@ function nf_emitir(array $d, string $usuario): array
         return ['ok' => false, 'id' => 0, 'msg' => 'Esta nota já foi enviada. Veja na lista.'];
     }
     $agora = date('Y-m-d H:i:s');
+    $empresaId = (int)nf_empresa_ativa()['id'];
     vn_exec(
-        'INSERT INTO vn_nf_notas (ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_im, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO vn_nf_notas (empresa_id, ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_im, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
-            $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_im'] !== '' ? $d['tomador_im'] : null, $d['tomador_email'],
+            $empresaId, $ref, nf_ambiente(), 'enviando', $d['cliente_id'] > 0 ? $d['cliente_id'] : null, $d['tomador_nome'], $d['tomador_doc'], $d['tomador_im'] !== '' ? $d['tomador_im'] : null, $d['tomador_email'],
             $d['tomador_telefone'], $d['tomador_cep'], $d['tomador_logradouro'], $d['tomador_numero'], $d['tomador_complemento'], $d['tomador_bairro'],
             $d['tomador_cidade'], $d['tomador_uf'], $d['tomador_ibge'], $d['servico_id'], $d['servico_nome'], $d['servico_codigo'], $d['servico_nbs'], $d['servico_cod_mun'], $d['servico_ind_op'],
             $d['valor'], $d['competencia'], $d['local_ibge'], $d['iss_retido'], mb_substr($usuario, 0, 80), $agora,
@@ -1227,16 +1416,17 @@ function nf_faixa_mes(string $mes): array
 function nf_cob_resumo(string $hoje, string $mesAtual): array
 {
     [$mesIni, $mesFim] = nf_faixa_mes($mesAtual);
+    $empresaId = (int)nf_empresa_ativa()['id'];
     $r = vn_fetch_one(
         "SELECT
-            COALESCE(SUM(CASE WHEN status = 'aberta' THEN valor END), 0) AS aberto,
-            COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN valor END), 0) AS atrasado,
-            COALESCE(SUM(CASE WHEN status = 'aberta' AND vencimento < ? THEN 1 END), 0) AS qtd_atrasada,
-            COALESCE(SUM(CASE WHEN status = 'aberta' THEN 1 END), 0) AS qtd_aberta,
-            COALESCE(SUM(CASE WHEN status = 'paga' AND pago_em >= ? AND pago_em < ? THEN valor END), 0) AS recebido_mes,
-            COALESCE(SUM(CASE WHEN status = 'paga' AND pago_em >= ? AND pago_em < ? THEN 1 END), 0) AS qtd_recebida
-         FROM vn_nf_cobrancas",
-        [$hoje, $hoje, $mesIni, $mesFim, $mesIni, $mesFim]
+            COALESCE(SUM(CASE WHEN c.status = 'aberta' THEN c.valor END), 0) AS aberto,
+            COALESCE(SUM(CASE WHEN c.status = 'aberta' AND c.vencimento < ? THEN c.valor END), 0) AS atrasado,
+            COALESCE(SUM(CASE WHEN c.status = 'aberta' AND c.vencimento < ? THEN 1 END), 0) AS qtd_atrasada,
+            COALESCE(SUM(CASE WHEN c.status = 'aberta' THEN 1 END), 0) AS qtd_aberta,
+            COALESCE(SUM(CASE WHEN c.status = 'paga' AND c.pago_em >= ? AND c.pago_em < ? THEN c.valor END), 0) AS recebido_mes,
+            COALESCE(SUM(CASE WHEN c.status = 'paga' AND c.pago_em >= ? AND c.pago_em < ? THEN 1 END), 0) AS qtd_recebida
+         FROM vn_nf_cobrancas c JOIN vn_nf_notas n ON n.id = c.nota_id WHERE n.empresa_id = ?",
+        [$hoje, $hoje, $mesIni, $mesFim, $mesIni, $mesFim, $empresaId]
     );
     return $r ?: ['aberto' => 0, 'atrasado' => 0, 'qtd_atrasada' => 0, 'qtd_aberta' => 0, 'recebido_mes' => 0, 'qtd_recebida' => 0];
 }
