@@ -194,13 +194,16 @@ function nf_migrar_empresas(): void
         vn_exec('ALTER TABLE vn_nf_empresas ADD COLUMN token_homologacao VARCHAR(80) NULL AFTER token_producao');
     }
     if (vn_fetch_one('SELECT id FROM vn_nf_empresas WHERE id = 1')) {
+        // Linha já existia (de uma migração anterior, antes de município/UF importarem pra tela de Nova
+        // nota). Completa com Santo André/SP, que é onde a VN sempre esteve (NF_EMITENTE_IBGE).
+        vn_exec("UPDATE vn_nf_empresas SET municipio_nome = 'Santo André', uf = 'SP' WHERE id = 1 AND (municipio_nome IS NULL OR municipio_nome = '')");
         return;
     }
     // Os tokens da VN já estavam salvos em vn_nf_config (conta tinha só uma empresa até aqui); migra pra
     // dentro da linha da empresa, que é onde token por empresa passa a morar a partir de agora.
     vn_exec(
-        'INSERT INTO vn_nf_empresas (id, nome, cnpj, municipio_ibge, inscricao_municipal, opcao_simples, regime_sn, regime_especial, token_producao, token_homologacao, ativo, criado_em)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+        'INSERT INTO vn_nf_empresas (id, nome, cnpj, municipio_nome, uf, municipio_ibge, inscricao_municipal, opcao_simples, regime_sn, regime_especial, token_producao, token_homologacao, ativo, criado_em)
+         VALUES (1, ?, ?, \'Santo André\', \'SP\', ?, ?, ?, ?, ?, ?, ?, 1, ?)',
         [
             NF_EMITENTE_NOME, NF_EMITENTE_CNPJ, nf_cfg('municipio_ibge', NF_EMITENTE_IBGE),
             nf_digits(nf_cfg('inscricao_municipal')) !== '' ? nf_digits(nf_cfg('inscricao_municipal')) : null,
@@ -408,6 +411,7 @@ function nf_empresa_ativa(): array
     }
     return [
         'id' => 1, 'nome' => NF_EMITENTE_NOME, 'cnpj' => NF_EMITENTE_CNPJ, 'municipio_ibge' => NF_EMITENTE_IBGE,
+        'municipio_nome' => 'Santo André', 'uf' => 'SP',
         'inscricao_municipal' => null, 'opcao_simples' => 3, 'regime_sn' => 1, 'regime_especial' => 0,
         'token_producao' => '', 'token_homologacao' => '',
     ];
@@ -428,10 +432,11 @@ function nf_ambiente(): string
     return nf_cfg('ambiente', 'homologacao') === 'producao' ? 'producao' : 'homologacao';
 }
 
-/* Cada empresa cadastrada na Focus tem o SEU PRÓPRIO token (a Focus não tem um token único pra conta toda). */
-function nf_token(): string
+/* Cada empresa cadastrada na Focus tem o SEU PRÓPRIO token (a Focus não tem um token único pra conta toda).
+   Sem $empresaId, usa a empresa selecionada na sessão (tela de Configuração). */
+function nf_token(?int $empresaId = null): string
 {
-    $emp = nf_empresa_ativa();
+    $emp = $empresaId !== null ? (nf_empresa_por_id($empresaId) ?? nf_empresa_ativa()) : nf_empresa_ativa();
     return trim((string)($emp[nf_ambiente() === 'producao' ? 'token_producao' : 'token_homologacao'] ?? ''));
 }
 
@@ -457,19 +462,34 @@ function nf_base_url(): string
     return nf_ambiente() === 'producao' ? 'https://api.focusnfe.com.br' : 'https://homologacao.focusnfe.com.br';
 }
 
-/* O que ainda falta para poder emitir (lista de frases; vazia = pronto). */
-function nf_pendencias(): array
+/* O que ainda falta para poder emitir (lista de frases; vazia = pronto). Sem $empresaId, usa a empresa da sessão. */
+function nf_pendencias(?int $empresaId = null): array
 {
     $p = [];
-    if (nf_token() === '') {
+    if (nf_token($empresaId) === '') {
         $p[] = 'Falta o token da Focus NFe do ambiente ' . (nf_ambiente() === 'producao' ? 'de produção' : 'de teste') . '.';
     }
-    if (!nf_servicos()) {
+    if (!nf_servicos($empresaId)) {
         $p[] = 'Cadastre ao menos um serviço (nome e código de tributação nacional, que o contador informa).';
     } elseif (nf_ambiente() === 'producao' && nf_cfg('servicos_conferidos') === '0') {
         $p[] = 'Confirme com o contador os códigos dos serviços cadastrados e clique em "Já confirmei" em Configuração.';
     }
     return $p;
+}
+
+/* Pendências de TODAS as empresas ativas, juntas numa lista só - a empresa agora é escolhida nota a nota
+   (não tem mais "empresa da vez" pras telas gerais), então o aviso precisa cobrir todas elas de uma vez. */
+function nf_pendencias_todas(): array
+{
+    $todas = nf_empresas();
+    $multi = count($todas) > 1;
+    $lista = [];
+    foreach ($todas as $e) {
+        foreach (nf_pendencias((int)$e['id']) as $msg) {
+            $lista[] = $multi ? ($e['nome'] . ': ' . $msg) : $msg;
+        }
+    }
+    return $lista;
 }
 
 function nf_servicos(?int $empresaId = null): array
@@ -555,11 +575,21 @@ function nf_txt($v, int $max = 255): string
     Confere o formulário de nova nota. Devolve ['dados' => [...], 'erros' => [campo => mensagem]].
     Nada é "perdoado": todo campo obrigatório vazio ou inválido entra em 'erros' (a tela mostra todos de uma vez).
 */
-function nf_validar(array $p, array $servicos): array
+function nf_validar(array $p): array
 {
     $e = [];
     $d = [];
     $hoje = date('Y-m-d');
+
+    // Empresa: agora é escolhida na hora de emitir (não mais "a empresa da sessão"), então os serviços
+    // e a checagem de retenção de ISS seguem a empresa escolhida AQUI, no formulário.
+    $d['empresa_id'] = (int)($p['empresa_id'] ?? 0);
+    $emp = nf_empresa_por_id($d['empresa_id']);
+    if (!$emp || (int)$emp['ativo'] !== 1) {
+        $e['empresa_id'] = 'Escolha a empresa que está emitindo a nota.';
+        $emp = null;
+    }
+    $servicos = $emp ? nf_servicos($d['empresa_id']) : [];
 
     $d['cliente_id'] = (int)($p['cliente_id'] ?? 0);
     $d['form_ref'] = strtolower(preg_replace('/[^a-z0-9]/i', '', (string)($p['form_ref'] ?? '')));
@@ -698,7 +728,7 @@ function nf_validar(array $p, array $servicos): array
         $d['iss_retido'] = (int)$ret;
         // Confirmado pela Focus (erro "tpRetISSQN"): Santo André não tem regra de retenção do ISSQN
         // parametrizada, então retido só é permitido quando o serviço é feito fora da cidade da empresa.
-        if ($d['iss_retido'] === 1 && $d['local_ibge'] === nf_empresa_ativa()['municipio_ibge']) {
+        if ($d['iss_retido'] === 1 && $emp && $d['local_ibge'] === $emp['municipio_ibge']) {
             $e['iss_retido'] = 'Esse município não tem regra de retenção de ISS. "Retido" só vale pra serviço feito fora da cidade da empresa.';
         }
     }
@@ -719,9 +749,9 @@ function nf_validar(array $p, array $servicos): array
 
 /* -------------------------------------------------------------- Focus NFe */
 /* Chama a API. Devolve ['http' => código, 'json' => array|null, 'raw' => texto, 'erro' => problema de rede/config ou '']. */
-function nf_http(string $metodo, string $caminho, ?array $corpo = null): array
+function nf_http(string $metodo, string $caminho, ?array $corpo = null, ?int $empresaId = null): array
 {
-    $token = nf_token();
+    $token = nf_token($empresaId);
     if ($token === '') {
         return ['http' => 0, 'json' => null, 'raw' => '', 'erro' => 'Falta o token da Focus NFe em Configuração.'];
     }
@@ -1146,11 +1176,19 @@ function nf_excluir_erro(int $id): array
 }
 
 /* Exclui todas as notas recusadas. Devolve quantas saíram e quantas ficaram (cobrança paga). */
-function nf_excluir_erros(): array
+/* Sem $empresaId, apaga as recusadas de TODAS as empresas (o botão sempre age sobre o que está na lista
+   na hora: se a lista estiver filtrada por empresa, só essa é passada aqui). */
+function nf_excluir_erros(?int $empresaId = null): array
 {
     $ok = 0;
     $ficou = 0;
-    foreach (vn_fetch_all("SELECT id FROM vn_nf_notas WHERE status = 'erro' AND empresa_id = ?", [(int)nf_empresa_ativa()['id']]) as $r) {
+    $sql = "SELECT id FROM vn_nf_notas WHERE status = 'erro'";
+    $pr = [];
+    if ($empresaId !== null) {
+        $sql .= ' AND empresa_id = ?';
+        $pr[] = $empresaId;
+    }
+    foreach (vn_fetch_all($sql, $pr) as $r) {
         if (nf_excluir_erro((int)$r['id'])['ok']) {
             $ok++;
         } else {
@@ -1224,7 +1262,8 @@ function nf_acertar_cobranca(int $notaId, string $statusNota): void
 */
 function nf_emitir(array $d, string $usuario): array
 {
-    $pend = nf_pendencias();
+    $empresaId = (int)$d['empresa_id'];
+    $pend = nf_pendencias($empresaId);
     if ($pend) {
         return ['ok' => false, 'id' => 0, 'msg' => implode(' ', $pend)];
     }
@@ -1233,7 +1272,6 @@ function nf_emitir(array $d, string $usuario): array
         return ['ok' => false, 'id' => 0, 'msg' => 'Esta nota já foi enviada. Veja na lista.'];
     }
     $agora = date('Y-m-d H:i:s');
-    $empresaId = (int)nf_empresa_ativa()['id'];
     vn_exec(
         'INSERT INTO vn_nf_notas (empresa_id, ref, ambiente, status, cliente_id, tomador_nome, tomador_doc, tomador_im, tomador_email, tomador_telefone, tomador_cep, tomador_logradouro, tomador_numero, tomador_complemento, tomador_bairro, tomador_cidade, tomador_uf, tomador_ibge, servico_id, servico_nome, servico_codigo, servico_nbs, servico_cod_mun, servico_ind_op, valor, competencia, local_ibge, iss_retido, criado_por, criado_em)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1252,7 +1290,7 @@ function nf_emitir(array $d, string $usuario): array
     );
 
     $nota = nf_nota($id);
-    $r = nf_http('POST', '/v2/nfsen?ref=' . rawurlencode($ref), nf_payload($nota));
+    $r = nf_http('POST', '/v2/nfsen?ref=' . rawurlencode($ref), nf_payload($nota), (int)$nota['empresa_id']);
     if ($r['erro'] !== '') {
         // Sem resposta: pode ou não ter chegado. Fica "enviando" até alguém clicar em Atualizar.
         nf_nota_atualizar($id, ['mensagem' => $r['erro'] . ' Clique em Atualizar para conferir se a nota foi criada.', 'atualizado_em' => $agora]);
@@ -1282,7 +1320,7 @@ function nf_sincronizar(int $id): array
     if (in_array($n['status'], ['autorizada', 'cancelada', 'erro'], true) && $n['status'] !== 'autorizada') {
         return ['ok' => true, 'status' => $n['status'], 'msg' => ''];
     }
-    $r = nf_http('GET', '/v2/nfsen/' . rawurlencode((string)$n['ref']));
+    $r = nf_http('GET', '/v2/nfsen/' . rawurlencode((string)$n['ref']), null, (int)$n['empresa_id']);
     if ($r['erro'] !== '') {
         return ['ok' => false, 'status' => $n['status'], 'msg' => $r['erro']];
     }
@@ -1316,7 +1354,7 @@ function nf_cancelar(int $id, string $motivo): array
     if ($cob && $cob['status'] === 'paga') {
         return ['ok' => false, 'msg' => 'A cobrança desta nota já foi marcada como paga. Desfaça o pagamento antes de cancelar a nota.'];
     }
-    $r = nf_http('DELETE', '/v2/nfsen/' . rawurlencode((string)$n['ref']), ['justificativa' => $motivo]);
+    $r = nf_http('DELETE', '/v2/nfsen/' . rawurlencode((string)$n['ref']), ['justificativa' => $motivo], (int)$n['empresa_id']);
     if ($r['erro'] !== '') {
         return ['ok' => false, 'msg' => $r['erro']];
     }
@@ -1413,10 +1451,16 @@ function nf_faixa_mes(string $mes): array
     return [$ini, date('Y-m-d', strtotime($ini . ' +1 month'))];
 }
 
-function nf_cob_resumo(string $hoje, string $mesAtual): array
+/* Sem $empresaId, soma as cobranças de TODAS as empresas juntas (a empresa agora é só um filtro opcional
+   nas telas gerais, não é mais "a empresa da vez"). */
+function nf_cob_resumo(string $hoje, string $mesAtual, ?int $empresaId = null): array
 {
     [$mesIni, $mesFim] = nf_faixa_mes($mesAtual);
-    $empresaId = (int)nf_empresa_ativa()['id'];
+    $w = $empresaId !== null ? 'WHERE n.empresa_id = ?' : '';
+    $pr = [$hoje, $hoje, $mesIni, $mesFim, $mesIni, $mesFim];
+    if ($empresaId !== null) {
+        $pr[] = $empresaId;
+    }
     $r = vn_fetch_one(
         "SELECT
             COALESCE(SUM(CASE WHEN c.status = 'aberta' THEN c.valor END), 0) AS aberto,
@@ -1425,8 +1469,8 @@ function nf_cob_resumo(string $hoje, string $mesAtual): array
             COALESCE(SUM(CASE WHEN c.status = 'aberta' THEN 1 END), 0) AS qtd_aberta,
             COALESCE(SUM(CASE WHEN c.status = 'paga' AND c.pago_em >= ? AND c.pago_em < ? THEN c.valor END), 0) AS recebido_mes,
             COALESCE(SUM(CASE WHEN c.status = 'paga' AND c.pago_em >= ? AND c.pago_em < ? THEN 1 END), 0) AS qtd_recebida
-         FROM vn_nf_cobrancas c JOIN vn_nf_notas n ON n.id = c.nota_id WHERE n.empresa_id = ?",
-        [$hoje, $hoje, $mesIni, $mesFim, $mesIni, $mesFim, $empresaId]
+         FROM vn_nf_cobrancas c JOIN vn_nf_notas n ON n.id = c.nota_id $w",
+        $pr
     );
     return $r ?: ['aberto' => 0, 'atrasado' => 0, 'qtd_atrasada' => 0, 'qtd_aberta' => 0, 'recebido_mes' => 0, 'qtd_recebida' => 0];
 }

@@ -320,6 +320,36 @@
     outroLocal.addEventListener('input', function () { outroLocal.value = digitos(outroLocal.value).slice(0, 7); aplicaLocal(); });
   }
 
+  /* ---- empresa emissora (só aparece quando há mais de uma): troca serviços e sede sem recarregar */
+  var selEmpresa = d.getElementById('nfEmpresa');
+  if (selEmpresa) {
+    var EMPRESAS = {};
+    (DADOS.empresas || []).forEach(function (e) { EMPRESAS[String(e.id)] = e; });
+    var SERV_POR_EMPRESA = DADOS.servicos_por_empresa || {};
+    var sedeOpt = $('[data-nf-sede-opt]', form);
+    function rotuloSede(e) {
+      return (e && e.municipio_nome) ? ('Em ' + e.municipio_nome + (e.uf ? '/' + e.uf : '') + ' (nossa sede)') : 'Na sede da empresa';
+    }
+    function trocarEmpresa() {
+      var emp = EMPRESAS[selEmpresa.value];
+      DADOS.sede_ibge = emp ? emp.municipio_ibge : DADOS.sede_ibge;
+      if (sedeOpt) sedeOpt.textContent = rotuloSede(emp);
+      var selServ = campo('servico_id'), lista = SERV_POR_EMPRESA[selEmpresa.value] || [], atualServ = selServ.value;
+      selServ.innerHTML = '';
+      var vazio = d.createElement('option'); vazio.value = ''; vazio.textContent = 'Escolha o serviço…'; selServ.appendChild(vazio);
+      lista.forEach(function (s) {
+        var o = d.createElement('option');
+        o.value = String(s.id); o.textContent = s.nome + ' (código ' + s.codigo + ')'; o.setAttribute('data-codigo', s.codigo);
+        selServ.appendChild(o);
+      });
+      selServ.value = lista.some(function (s) { return String(s.id) === atualServ; }) ? atualServ : '';
+      if (touched.servico_id) conferir('servico_id');
+      if (tipoLocal && tipoLocal.value === 'sede') aplicaLocal();
+      atualizaFaltam(); resumo();
+    }
+    selEmpresa.addEventListener('change', trocarEmpresa);
+  }
+
   /* ---- CEP -> endereço (ViaCEP, direto do navegador) */
   var dicaCep = $('[data-nf-cep-estado]', form);
   function dica(txt, cls) { if (dicaCep) { dicaCep.textContent = txt || ''; dicaCep.className = 'nf-dica' + (cls ? ' ' + cls : ''); } }

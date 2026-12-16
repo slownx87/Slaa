@@ -79,7 +79,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $acao = (string)($_POST['acao'] ?? '');
     try {
         if ($acao === 'emitir') {
-            $v = nf_validar($_POST, nf_servicos());
+            $v = nf_validar($_POST);
             if ($v['erros']) {
                 if (vn_is_ajax()) {
                     header('Content-Type: application/json; charset=UTF-8');
@@ -103,7 +103,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $r = nf_excluir_erro((int)($_POST['nota_id'] ?? 0));
             nf_responder($r['ok'], $r['msg'], nf_url('notas', array_filter(['ver' => (string)($_POST['ver'] ?? '')])));
         } elseif ($acao === 'notas_excluir_erros') {
-            $r = nf_excluir_erros();
+            $empFiltro = (int)($_POST['empresa'] ?? 0);
+            $r = nf_excluir_erros($empFiltro > 0 ? $empFiltro : null);
             $msg = $r['excluidas'] > 0 ? ($r['excluidas'] === 1 ? '1 nota recusada excluída.' : $r['excluidas'] . ' notas recusadas excluídas.') : 'Não havia nota recusada para excluir.';
             if ($r['ficaram'] > 0) { $msg .= ' ' . $r['ficaram'] . ' ficou porque a cobrança já está paga.'; }
             nf_responder(true, $msg, nf_url('notas'));
@@ -320,12 +321,22 @@ unset($_SESSION['nf_flash']);
 $ambiente = nf_ambiente();
 $empresas = nf_empresas();
 $empresaAtiva = nf_empresa_ativa();
-$pend = nf_pendencias();
+$pend = nf_pendencias_todas();
 $servicos = nf_servicos();
+$empresasPorId = [];
+foreach ($empresas as $e) { $empresasPorId[(int)$e['id']] = $e['nome']; }
+$multiEmpresa = count($empresas) > 1;
 $ativa = $aba === 'cobrancas' ? 'notas-cobrancas' : 'notas-fiscais';
+
+// Filtro opcional por empresa nas telas gerais (Notas/Cobranças mostram todas juntas por padrão).
+$empFiltro = (int)($_GET['empresa'] ?? 0);
+if ($empFiltro > 0 && !isset($empresasPorId[$empFiltro])) { $empFiltro = 0; }
 
 // KPIs de notas (mês por faixa de datas, sem comparar texto de DATE_FORMAT: ver nf_faixa_mes)
 [$mesIni, $mesFim] = nf_faixa_mes($mesAtual);
+$wKpi = $empFiltro > 0 ? 'WHERE empresa_id = ?' : '';
+$prKpi = [$mesIni, $mesFim, $mesIni, $mesFim];
+if ($empFiltro > 0) { $prKpi[] = $empFiltro; }
 $kN = vn_fetch_one(
     "SELECT
         COALESCE(SUM(CASE WHEN status = 'autorizada' AND criado_em >= ? AND criado_em < ? THEN valor END), 0) AS v_mes,
@@ -334,8 +345,8 @@ $kN = vn_fetch_one(
         COALESCE(SUM(CASE WHEN status = 'erro' THEN 1 END), 0) AS q_erro,
         COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 END), 0) AS q_ok,
         COUNT(*) AS q_todas
-     FROM vn_nf_notas WHERE empresa_id = ?",
-    [$mesIni, $mesFim, $mesIni, $mesFim, $empresaAtiva['id']]
+     FROM vn_nf_notas $wKpi",
+    $prKpi
 ) ?: [];
 
 $verNotas = (string)($_GET['ver'] ?? 'todas');
@@ -346,8 +357,9 @@ $pagina = max(1, (int)($_GET['p'] ?? 1));
 $notas = [];
 $totalNotas = 0;
 if ($aba === 'notas') {
-    $w = ['n.empresa_id = ?'];
-    $pr = [$empresaAtiva['id']];
+    $w = [];
+    $pr = [];
+    if ($empFiltro > 0) { $w[] = 'n.empresa_id = ?'; $pr[] = $empFiltro; }
     if ($verNotas === 'andamento') { $w[] = "n.status IN ('enviando','processando')"; }
     elseif ($verNotas !== 'todas') { $w[] = 'n.status = ?'; $pr[] = $verNotas; }
     if ($q !== '') {
@@ -358,9 +370,10 @@ if ($aba === 'notas') {
         if (nf_digits($q) !== '') { $ou[] = 'n.tomador_doc LIKE ?'; $pr[] = '%' . nf_digits($q) . '%'; }
         $w[] = '(' . implode(' OR ', $ou) . ')';
     }
-    $totalNotas = (int)(vn_fetch_one('SELECT COUNT(*) c FROM vn_nf_notas n WHERE ' . implode(' AND ', $w), $pr)['c'] ?? 0);
+    $onde = $w ? ('WHERE ' . implode(' AND ', $w)) : '';
+    $totalNotas = (int)(vn_fetch_one('SELECT COUNT(*) c FROM vn_nf_notas n ' . $onde, $pr)['c'] ?? 0);
     $notas = vn_fetch_all(
-        'SELECT n.*, t.descricao, t.mensagem, t.link_pdf, t.link_xml, t.cancel_motivo, c.status AS cob_status, c.vencimento AS cob_venc FROM vn_nf_notas n LEFT JOIN vn_nf_textos t ON t.nota_id = n.id LEFT JOIN vn_nf_cobrancas c ON c.nota_id = n.id WHERE ' . implode(' AND ', $w)
+        'SELECT n.*, t.descricao, t.mensagem, t.link_pdf, t.link_xml, t.cancel_motivo, c.status AS cob_status, c.vencimento AS cob_venc FROM vn_nf_notas n LEFT JOIN vn_nf_textos t ON t.nota_id = n.id LEFT JOIN vn_nf_cobrancas c ON c.nota_id = n.id ' . $onde
         . ' ORDER BY n.id DESC LIMIT ' . NF_POR_PAGINA . ' OFFSET ' . (($pagina - 1) * NF_POR_PAGINA),
         $pr
     );
@@ -372,16 +385,18 @@ if (!in_array($verCob, ['abertas', 'atrasadas', 'pagas', 'canceladas', 'todas'],
 $resumoCob = [];
 $cobrancas = [];
 if ($aba === 'cobrancas') {
-    $resumoCob = nf_cob_resumo($hoje, $mesAtual);
-    $w = ['n.empresa_id = ?'];
-    $pr = [$empresaAtiva['id']];
+    $resumoCob = nf_cob_resumo($hoje, $mesAtual, $empFiltro > 0 ? $empFiltro : null);
+    $w = [];
+    $pr = [];
+    if ($empFiltro > 0) { $w[] = 'n.empresa_id = ?'; $pr[] = $empFiltro; }
     if ($verCob === 'abertas') { $w[] = "c.status = 'aberta'"; }
     elseif ($verCob === 'atrasadas') { $w[] = "c.status = 'aberta' AND c.vencimento < ?"; $pr[] = $hoje; }
     elseif ($verCob === 'pagas') { $w[] = "c.status = 'paga'"; }
     elseif ($verCob === 'canceladas') { $w[] = "c.status = 'cancelada'"; }
     if ($q !== '') { $w[] = 'c.cliente_nome LIKE ?'; $pr[] = '%' . str_replace(['%', '_'], ['\\%', '\\_'], $q) . '%'; }
+    $onde = $w ? ('WHERE ' . implode(' AND ', $w)) : '';
     $cobrancas = vn_fetch_all(
-        'SELECT c.*, n.numero_nfse, n.status AS nota_status, n.ref AS nota_ref, n.servico_nome FROM vn_nf_cobrancas c JOIN vn_nf_notas n ON n.id = c.nota_id WHERE ' . implode(' AND ', $w)
+        'SELECT c.*, n.numero_nfse, n.status AS nota_status, n.ref AS nota_ref, n.servico_nome, n.empresa_id FROM vn_nf_cobrancas c JOIN vn_nf_notas n ON n.id = c.nota_id ' . $onde
         . ' ORDER BY (c.status = \'aberta\') DESC, c.vencimento ASC, c.id DESC LIMIT 200',
         $pr
     );
@@ -391,8 +406,12 @@ if ($aba === 'cobrancas') {
 $clientes = [];
 $copiar = null;
 $corrigeId = 0;   // nota recusada que o formulário vai substituir (botão Corrigir)
+$servicosPorEmpresa = [];
 if ($aba === 'nova') {
     $clientes = nf_clientes();
+    foreach ($empresas as $e) {
+        $servicosPorEmpresa[(int)$e['id']] = nf_servicos((int)$e['id']);
+    }
     if ($formValores === null && !empty($_GET['copiar'])) {
         $copiar = nf_nota((int)$_GET['copiar']);
         if ($copiar && $copiar['status'] === 'erro') { $corrigeId = (int)$copiar['id']; } else { $copiar = null; }
@@ -461,7 +480,7 @@ if ($aba === 'notas'):
 <div class="nf-barra">
     <nav class="cb-seg" aria-label="Filtrar notas">
         <?php foreach ($segN as $k => [$rot, $qtd]): ?>
-            <a href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $k === 'todas' ? '' : $k, 'q' => $q]))); ?>"<?php echo $k === $verNotas ? ' aria-pressed="true"' : ' aria-pressed="false"'; ?>><?php echo vn_h($rot); ?><?php if ($qtd !== null): ?> <span class="n"><?php echo $qtd; ?></span><?php endif; ?></a>
+            <a href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $k === 'todas' ? '' : $k, 'q' => $q, 'empresa' => $empFiltro > 0 ? $empFiltro : '']))); ?>"<?php echo $k === $verNotas ? ' aria-pressed="true"' : ' aria-pressed="false"'; ?>><?php echo vn_h($rot); ?><?php if ($qtd !== null): ?> <span class="n"><?php echo $qtd; ?></span><?php endif; ?></a>
         <?php endforeach; ?>
     </nav>
     <form class="nf-busca" method="get" action="notas-fiscais.php" role="search">
@@ -469,10 +488,20 @@ if ($aba === 'notas'):
         <span class="material-symbols-outlined" aria-hidden="true">search</span>
         <input type="search" name="q" value="<?php echo vn_h($q); ?>" placeholder="Buscar cliente, CPF/CNPJ ou nº" aria-label="Buscar nota" autocomplete="off">
     </form>
+    <?php if ($multiEmpresa): ?>
+    <form class="nf-filtro-emp" method="get" action="notas-fiscais.php">
+        <?php if ($verNotas !== 'todas'): ?><input type="hidden" name="ver" value="<?php echo vn_h($verNotas); ?>"><?php endif; ?>
+        <?php if ($q !== ''): ?><input type="hidden" name="q" value="<?php echo vn_h($q); ?>"><?php endif; ?>
+        <select name="empresa" aria-label="Filtrar por empresa" onchange="if(this.form.requestSubmit){this.form.requestSubmit();}else{this.form.submit();}">
+            <option value="0">Todas as empresas</option>
+            <?php foreach ($empresas as $e): ?><option value="<?php echo (int)$e['id']; ?>"<?php echo $empFiltro === (int)$e['id'] ? ' selected' : ''; ?>><?php echo vn_h($e['nome']); ?></option><?php endforeach; ?>
+        </select>
+    </form>
+    <?php endif; ?>
 </div>
 
 <?php if ($verNotas === 'erro' && $notas): ?>
-<form method="post" action="notas-fiscais.php" class="nf-limpar" data-danger data-confirm="Excluir TODAS as notas recusadas da lista? Notas emitidas ou canceladas não são afetadas."><input type="hidden" name="acao" value="notas_excluir_erros"><button type="submit" class="cb-btn sm bad"><span class="material-symbols-outlined" aria-hidden="true">delete</span>Excluir todas as recusadas</button></form>
+<form method="post" action="notas-fiscais.php" class="nf-limpar" data-danger data-confirm="Excluir TODAS as notas recusadas da lista? Notas emitidas ou canceladas não são afetadas."><input type="hidden" name="acao" value="notas_excluir_erros"><?php if ($empFiltro > 0): ?><input type="hidden" name="empresa" value="<?php echo (int)$empFiltro; ?>"><?php endif; ?><button type="submit" class="cb-btn sm bad"><span class="material-symbols-outlined" aria-hidden="true">delete</span>Excluir todas as recusadas</button></form>
 <?php endif; ?>
 
 <?php if (!$notas): ?>
@@ -494,7 +523,7 @@ if ($aba === 'notas'):
                 <button type="button" class="cb-name" data-nf-abrir="nfDet<?php echo (int)$n['id']; ?>"><?php echo vn_h($n['tomador_nome']); ?></button>
                 <span class="nf-st nf-st-<?php echo $stCls; ?>" data-nf-st><?php echo vn_h($stRot); ?></span>
                 <?php if ($n['ambiente'] === 'homologacao'): ?><span class="nf-teste" title="Nota de teste, sem valor fiscal">TESTE</span><?php endif; ?>
-                <div class="cb-sub"><?php echo $n['numero_nfse'] ? 'NFS-e nº ' . vn_h($n['numero_nfse']) . ' · ' : ''; ?><?php echo vn_h($n['servico_nome']); ?> · <?php echo vn_h(vn_date_br($n['criado_em'])); ?></div>
+                <div class="cb-sub"><?php echo $multiEmpresa ? vn_h($empresasPorId[(int)$n['empresa_id']] ?? '?') . ' · ' : ''; ?><?php echo $n['numero_nfse'] ? 'NFS-e nº ' . vn_h($n['numero_nfse']) . ' · ' : ''; ?><?php echo vn_h($n['servico_nome']); ?> · <?php echo vn_h(vn_date_br($n['criado_em'])); ?></div>
                 <?php if ($n['status'] === 'erro' && (string)$n['mensagem'] !== ''): ?><div class="nf-msg err"><?php echo vn_h(mb_substr((string)$n['mensagem'], 0, 220)); ?></div><?php endif; ?>
                 <?php if ($aberta): ?><div class="nf-msg info" data-nf-msg>A prefeitura está processando a nota. Esta tela atualiza sozinha.</div><?php endif; ?>
             </div>
@@ -511,15 +540,17 @@ if ($aba === 'notas'):
     </div>
     <?php if ($totalNotas > $pagina * NF_POR_PAGINA || $pagina > 1): ?>
         <div class="nf-pag">
-            <?php if ($pagina > 1): ?><a class="cb-btn" href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $verNotas === 'todas' ? '' : $verNotas, 'q' => $q, 'p' => $pagina - 1 > 1 ? $pagina - 1 : '']))); ?>">Anteriores</a><?php endif; ?>
+            <?php if ($pagina > 1): ?><a class="cb-btn" href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $verNotas === 'todas' ? '' : $verNotas, 'q' => $q, 'empresa' => $empFiltro > 0 ? $empFiltro : '', 'p' => $pagina - 1 > 1 ? $pagina - 1 : '']))); ?>">Anteriores</a><?php endif; ?>
             <span>Página <?php echo $pagina; ?> de <?php echo max(1, (int)ceil($totalNotas / NF_POR_PAGINA)); ?></span>
-            <?php if ($totalNotas > $pagina * NF_POR_PAGINA): ?><a class="cb-btn" href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $verNotas === 'todas' ? '' : $verNotas, 'q' => $q, 'p' => $pagina + 1]))); ?>">Próximas</a><?php endif; ?>
+            <?php if ($totalNotas > $pagina * NF_POR_PAGINA): ?><a class="cb-btn" href="<?php echo vn_h(nf_url('notas', array_filter(['ver' => $verNotas === 'todas' ? '' : $verNotas, 'q' => $q, 'empresa' => $empFiltro > 0 ? $empFiltro : '', 'p' => $pagina + 1]))); ?>">Próximas</a><?php endif; ?>
         </div>
     <?php endif; ?>
 
     <?php foreach ($notas as $n):
         [$stRot, $stCls] = nf_status_rotulo((string)$n['status']);
-        $linhas = [
+        $linhas = [];
+        if ($multiEmpresa) { $linhas[] = ['Empresa', $empresasPorId[(int)$n['empresa_id']] ?? '?']; }
+        $linhas = array_merge($linhas, [
             ['Cliente', $n['tomador_nome']],
             [strlen($n['tomador_doc']) === 14 ? 'CNPJ' : 'CPF', $n['tomador_doc']],
             ['Inscrição municipal', $n['tomador_im'] !== null && $n['tomador_im'] !== '' ? $n['tomador_im'] : '-'],
@@ -534,7 +565,7 @@ if ($aba === 'notas'):
             ['Código de verificação', $n['codigo_verificacao']],
             ['Emitida em', vn_date_br($n['criado_em']) . ' por ' . $n['criado_por']],
             ['Ambiente', $n['ambiente'] === 'producao' ? 'Produção' : 'Teste (sem valor fiscal)'],
-        ];
+        ]);
         if ($n['status'] === 'cancelada') { $linhas[] = ['Cancelada em', vn_date_br($n['cancelada_em'])]; $linhas[] = ['Motivo do cancelamento', $n['cancel_motivo']]; }
     ?>
     <dialog class="cb-sheet largo" id="nfDet<?php echo (int)$n['id']; ?>" aria-labelledby="nfDetT<?php echo (int)$n['id']; ?>"><div class="cb-sheet-in">
@@ -596,21 +627,41 @@ if ($aba === 'nova'):
             'tomador_cidade' => $copiar['tomador_cidade'], 'tomador_uf' => $copiar['tomador_uf'], 'tomador_ibge' => $copiar['tomador_ibge'],
             'servico_id' => $copiar['servico_id'], 'descricao' => $copiar['descricao'], 'valor' => number_format((float)$copiar['valor'], 2, ',', '.'),
             'local_ibge' => $copiar['local_ibge'], 'iss_retido' => (string)(int)$copiar['iss_retido'],
+            'empresa_id' => $copiar['empresa_id'],
         ];
     }
     $val = static function (string $k, string $pad = '') use ($v): string { return vn_h((string)($v[$k] ?? $pad)); };
     $err = static function (string $k) use ($formErros): string { return isset($formErros[$k]) ? '<small class="nf-erro" role="alert">' . vn_h($formErros[$k]) . '</small>' : '<small class="nf-erro" role="alert" hidden></small>'; };
     $cl = static function (string $k) use ($formErros): string { return isset($formErros[$k]) ? ' is-erro' : ''; };
     $formRef = bin2hex(random_bytes(12));
-    $localIbge = (string)($v['local_ibge'] ?? $empresaAtiva['municipio_ibge']);
+
+    // Empresa escolhida NO FORMULÁRIO (reaproveita o que foi submetido/copiado; senão sugere a empresa
+    // ativa da sessão, mas o campo abaixo pode trocar - é essa escolha que vale pra nota, não a da sessão).
+    $empresaNovaId = (int)($v['empresa_id'] ?? $empresaAtiva['id']);
+    if (!isset($empresasPorId[$empresaNovaId])) { $empresaNovaId = (int)$empresaAtiva['id']; }
+    $empresaNova = nf_empresa_por_id($empresaNovaId) ?? $empresaAtiva;
+    $servicosNova = $servicosPorEmpresa[$empresaNovaId] ?? [];
+
+    $localIbge = (string)($v['local_ibge'] ?? $empresaNova['municipio_ibge']);
     $competencia = (string)($v['competencia'] ?? $hoje);
     $venc = (string)($v['cob_vencimento'] ?? date('Y-m-d', strtotime('+7 days')));
     $forma = (string)($v['cob_forma'] ?? 'pix');
+
+    // Só o que o navegador precisa pra trocar serviço/sede sem recarregar a página ao mudar a empresa -
+    // nunca os tokens da Focus (ficam só no servidor).
+    $empresasJson = array_map(static function (array $e): array {
+        return ['id' => (int)$e['id'], 'nome' => $e['nome'], 'municipio_ibge' => $e['municipio_ibge'], 'municipio_nome' => $e['municipio_nome'], 'uf' => $e['uf']];
+    }, $empresas);
+    $servicosPorEmpresaJson = array_map(static function (array $lista): array {
+        return array_map(static function (array $s): array { return ['id' => (int)$s['id'], 'nome' => $s['nome'], 'codigo' => $s['codigo']]; }, $lista);
+    }, $servicosPorEmpresa);
+    $sedeNomeFmt = trim((string)($empresaNova['municipio_nome'] ?? ''));
+    $sedeLabel = $sedeNomeFmt !== '' ? ('Em ' . $sedeNomeFmt . (!empty($empresaNova['uf']) ? '/' . $empresaNova['uf'] : '') . ' (nossa sede)') : 'Na sede da empresa';
 ?>
 <?php if ($copiar): ?><div class="vn-alert info" role="note"><span>Dados copiados da nota recusada de <strong><?php echo vn_h($copiar['tomador_nome']); ?></strong>. Corrija o que for preciso e emita de novo: a nova nota <strong>substitui</strong> a recusada.<?php if ((string)$copiar['mensagem'] !== ''): ?> Motivo da recusa: <?php echo vn_h(mb_substr((string)$copiar['mensagem'], 0, 300)); ?><?php endif; ?></span></div><?php endif; ?>
 <?php if ($formErros): ?><div class="vn-alert err" role="alert">Faltam ou estão errados <?php echo count($formErros); ?> campo(s). Confira os avisos em vermelho.</div><?php endif; ?>
 
-<script type="application/json" id="nfDados"><?php echo nf_json(['clientes' => $clientes, 'sede_ibge' => $empresaAtiva['municipio_ibge'], 'hoje' => $hoje]); ?></script>
+<script type="application/json" id="nfDados"><?php echo nf_json(['clientes' => $clientes, 'sede_ibge' => $empresaNova['municipio_ibge'], 'hoje' => $hoje, 'empresas' => $empresasJson, 'servicos_por_empresa' => $servicosPorEmpresaJson]); ?></script>
 
 <form method="post" action="notas-fiscais.php?aba=nova" id="nfForm" class="nf-form" novalidate autocomplete="off">
     <input type="hidden" name="acao" value="emitir">
@@ -652,14 +703,21 @@ if ($aba === 'nova'):
         <section class="nf-card" aria-labelledby="nfS2">
             <header class="nf-card-h"><span class="nf-num">2</span><div><h2 id="nfS2">Serviço</h2><p>O que foi feito e quanto custou. Isso é o que aparece na nota.</p></div></header>
             <div class="cb-form">
+                <?php if ($multiEmpresa): ?>
+                <div class="cb-f full<?php echo $cl('empresa_id'); ?>" data-campo="empresa_id" data-rotulo="Empresa emissora"><label for="nfEmpresa">Qual empresa está emitindo esta nota? *</label>
+                    <select id="nfEmpresa" name="empresa_id" required><?php foreach ($empresas as $e): ?><option value="<?php echo (int)$e['id']; ?>"<?php echo $empresaNovaId === (int)$e['id'] ? ' selected' : ''; ?>><?php echo vn_h($e['nome']); ?></option><?php endforeach; ?></select><?php echo $err('empresa_id'); ?>
+                    <small class="nf-dica">Isso decide os serviços disponíveis, os dados fiscais e a sede usados na nota.</small></div>
+                <?php else: ?>
+                <input type="hidden" name="empresa_id" value="<?php echo (int)$empresaNovaId; ?>">
+                <?php endif; ?>
                 <div class="cb-f full<?php echo $cl('servico_id'); ?>" data-campo="servico_id" data-rotulo="Serviço"><label for="nfServ">Serviço prestado *</label>
-                    <select id="nfServ" name="servico_id" required><option value="">Escolha o serviço…</option><?php foreach ($servicos as $s): ?><option value="<?php echo (int)$s['id']; ?>" data-codigo="<?php echo vn_h($s['codigo']); ?>"<?php echo (string)($v['servico_id'] ?? '') === (string)$s['id'] ? ' selected' : ''; ?>><?php echo vn_h($s['nome']); ?> (código <?php echo vn_h($s['codigo']); ?>)</option><?php endforeach; ?></select><?php echo $err('servico_id'); ?>
-                    <?php if (!$servicos): ?><small class="nf-erro" role="alert">Nenhum serviço cadastrado. <a href="<?php echo vn_h(nf_url('config')); ?>">Cadastre em Configuração</a>.</small><?php endif; ?></div>
+                    <select id="nfServ" name="servico_id" required><option value="">Escolha o serviço…</option><?php foreach ($servicosNova as $s): ?><option value="<?php echo (int)$s['id']; ?>" data-codigo="<?php echo vn_h($s['codigo']); ?>"<?php echo (string)($v['servico_id'] ?? '') === (string)$s['id'] ? ' selected' : ''; ?>><?php echo vn_h($s['nome']); ?> (código <?php echo vn_h($s['codigo']); ?>)</option><?php endforeach; ?></select><?php echo $err('servico_id'); ?>
+                    <?php if (!$servicosNova): ?><small class="nf-erro" role="alert">Nenhum serviço cadastrado para esta empresa. <a href="<?php echo vn_h(nf_url('config')); ?>">Cadastre em Configuração</a>.</small><?php endif; ?></div>
                 <div class="cb-f full<?php echo $cl('descricao'); ?>" data-campo="descricao" data-rotulo="Descrição do serviço"><label for="nfDesc">Descrição do serviço * <small data-nf-cont>0 / 2000</small></label><textarea id="nfDesc" name="descricao" rows="4" maxlength="2000" required placeholder="Ex.: Instalação de 4 câmeras de segurança e configuração do gravador, conforme pedido nº ..."><?php echo $val('descricao'); ?></textarea><?php echo $err('descricao'); ?></div>
                 <div class="cb-f<?php echo $cl('valor'); ?>" data-campo="valor" data-rotulo="Valor"><label for="nfValor">Valor do serviço (R$) *</label><input id="nfValor" name="valor" value="<?php echo $val('valor'); ?>" inputmode="numeric" required autocomplete="off" placeholder="0,00"><?php echo $err('valor'); ?></div>
                 <div class="cb-f<?php echo $cl('competencia'); ?>" data-campo="competencia" data-rotulo="Data do serviço"><label for="nfComp">Data em que o serviço foi feito *</label><input id="nfComp" name="competencia" type="date" value="<?php echo vn_h($competencia); ?>" max="<?php echo vn_h($hoje); ?>" required><?php echo $err('competencia'); ?></div>
                 <div class="cb-f<?php echo $cl('local_ibge'); ?>" data-campo="local_ibge" data-rotulo="Local do serviço"><label for="nfLocalTipo">Onde o serviço foi feito *</label>
-                    <select id="nfLocalTipo" data-nf-local-tipo><option value="sede">Em Santo André (nossa sede)</option><option value="cliente">Na cidade do cliente</option><option value="outro">Outra cidade (digitar o código IBGE)</option></select>
+                    <select id="nfLocalTipo" data-nf-local-tipo><option value="sede" data-nf-sede-opt><?php echo vn_h($sedeLabel); ?></option><option value="cliente">Na cidade do cliente</option><option value="outro">Outra cidade (digitar o código IBGE)</option></select>
                     <input type="hidden" name="local_ibge" id="nfLocal" value="<?php echo vn_h($localIbge); ?>">
                     <input id="nfLocalOutro" inputmode="numeric" maxlength="7" placeholder="Código IBGE (7 números)" hidden aria-label="Código IBGE do município onde o serviço foi feito"><?php echo $err('local_ibge'); ?></div>
                 <fieldset class="cb-f nf-radios<?php echo $cl('iss_retido'); ?>" data-campo="iss_retido" data-rotulo="ISS retido"><legend class="lbl">O ISS fica retido pelo cliente? *</legend>
@@ -726,13 +784,23 @@ if ($aba === 'cobrancas'):
 
 <div class="nf-barra">
     <nav class="cb-seg" aria-label="Filtrar cobranças">
-        <?php foreach ($segC as $k => $rot): ?><a href="<?php echo vn_h(nf_url('cobrancas', array_filter(['ver' => $k === 'abertas' ? '' : $k, 'q' => $q]))); ?>"<?php echo $k === $verCob ? ' aria-pressed="true"' : ' aria-pressed="false"'; ?>><?php echo vn_h($rot); ?></a><?php endforeach; ?>
+        <?php foreach ($segC as $k => $rot): ?><a href="<?php echo vn_h(nf_url('cobrancas', array_filter(['ver' => $k === 'abertas' ? '' : $k, 'q' => $q, 'empresa' => $empFiltro > 0 ? $empFiltro : '']))); ?>"<?php echo $k === $verCob ? ' aria-pressed="true"' : ' aria-pressed="false"'; ?>><?php echo vn_h($rot); ?></a><?php endforeach; ?>
     </nav>
     <form class="nf-busca" method="get" action="notas-fiscais.php" role="search">
         <input type="hidden" name="aba" value="cobrancas"><?php if ($verCob !== 'abertas'): ?><input type="hidden" name="ver" value="<?php echo vn_h($verCob); ?>"><?php endif; ?>
         <span class="material-symbols-outlined" aria-hidden="true">search</span>
         <input type="search" name="q" value="<?php echo vn_h($q); ?>" placeholder="Buscar por cliente" aria-label="Buscar cobrança" autocomplete="off">
     </form>
+    <?php if ($multiEmpresa): ?>
+    <form class="nf-filtro-emp" method="get" action="notas-fiscais.php">
+        <input type="hidden" name="aba" value="cobrancas"><?php if ($verCob !== 'abertas'): ?><input type="hidden" name="ver" value="<?php echo vn_h($verCob); ?>"><?php endif; ?>
+        <?php if ($q !== ''): ?><input type="hidden" name="q" value="<?php echo vn_h($q); ?>"><?php endif; ?>
+        <select name="empresa" aria-label="Filtrar por empresa" onchange="if(this.form.requestSubmit){this.form.requestSubmit();}else{this.form.submit();}">
+            <option value="0">Todas as empresas</option>
+            <?php foreach ($empresas as $e): ?><option value="<?php echo (int)$e['id']; ?>"<?php echo $empFiltro === (int)$e['id'] ? ' selected' : ''; ?>><?php echo vn_h($e['nome']); ?></option><?php endforeach; ?>
+        </select>
+    </form>
+    <?php endif; ?>
 </div>
 
 <?php if (!$cobrancas): ?>
@@ -751,7 +819,7 @@ if ($aba === 'cobrancas'):
             <div class="cb-main">
                 <button type="button" class="cb-name" data-nf-abrir="nfCob<?php echo (int)$c['id']; ?>"><?php echo vn_h($c['cliente_nome']); ?></button>
                 <span class="nf-st nf-st-<?php echo $clsEst; ?>"><?php echo $rotEst; ?></span>
-                <div class="cb-sub"><?php echo $c['numero_nfse'] ? 'Nota nº ' . vn_h($c['numero_nfse']) . ' · ' : ($c['nota_status'] !== 'autorizada' ? 'Nota ' . vn_h(nf_status_rotulo((string)$c['nota_status'])[0]) . ' · ' : ''); ?><?php echo vn_h($c['servico_nome']); ?> · <?php echo vn_h(NF_FORMAS[$c['forma']] ?? $c['forma']); ?></div>
+                <div class="cb-sub"><?php echo $multiEmpresa ? vn_h($empresasPorId[(int)$c['empresa_id']] ?? '?') . ' · ' : ''; ?><?php echo $c['numero_nfse'] ? 'Nota nº ' . vn_h($c['numero_nfse']) . ' · ' : ($c['nota_status'] !== 'autorizada' ? 'Nota ' . vn_h(nf_status_rotulo((string)$c['nota_status'])[0]) . ' · ' : ''); ?><?php echo vn_h($c['servico_nome']); ?> · <?php echo vn_h(NF_FORMAS[$c['forma']] ?? $c['forma']); ?></div>
             </div>
             <div class="cb-when"><span class="cb-valor"><?php echo vn_h(vn_money($c['valor'])); ?></span><span class="cb-venc <?php echo $est === 'atrasada' ? 'atrasada' : ($est === 'paga' ? 'paga' : ''); ?>"><?php echo $est === 'paga' ? 'Pago em ' . vn_h(vn_date_br($c['pago_em'])) : ($est === 'cancelada' ? 'Cancelada' : 'Vence ' . vn_h(vn_date_br($c['vencimento'])) . ($est === 'atrasada' ? ' · ' . $dias . ' dia(s)' : '')); ?></span></div>
             <div class="cb-acts">
